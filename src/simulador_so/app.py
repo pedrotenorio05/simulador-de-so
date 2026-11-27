@@ -19,6 +19,8 @@ from simulador_so.domain.events import EventBus
 from simulador_so.filesystem.service import FileSystemService
 from simulador_so.io.service import BlockDeviceInfo, IOService
 from simulador_so.io.storage import StorageLab
+from simulador_so.security.access import AccessControl
+from simulador_so.security.service import SecurityService
 from simulador_so.session import Session
 
 
@@ -33,6 +35,7 @@ class Simulator:
     filesystem: FileSystemService
     io: IOService
     storage: StorageLab
+    security: SecurityService
     session: Session
 
     def format_filesystem(self, config: FileSystemConfig) -> None:
@@ -51,14 +54,17 @@ def build_simulator(
 
     Sem argumentos, usa a configuração padrão, relógio em 0 ms, um gerador
     semeado com ``config.seed``, um sistema de arquivos vazio (só ``/``) sobre
-    o disco descrito por ``config.filesystem`` e o serviço de E/S, que
-    observa o FS pelos eventos.
+    o disco descrito por ``config.filesystem``, o serviço de E/S, que observa
+    o FS pelos eventos, e a segurança, com a sessão autenticada como root.
     """
     config = config if config is not None else SimulatorConfig()
     clock = clock if clock is not None else SimulationClock()
     rng = rng if rng is not None else random.Random(config.seed)
     events = EventBus(clock)
-    filesystem = FileSystemService(clock, events, config.filesystem)
+    access = AccessControl()
+    filesystem = FileSystemService(
+        clock, events, config.filesystem, credentials=access.current
+    )
 
     def block_device() -> BlockDeviceInfo:
         device = filesystem.device
@@ -72,5 +78,6 @@ def build_simulator(
         filesystem=filesystem,
         io=IOService(clock, events, config.io, block_device),
         storage=StorageLab(events),
+        security=SecurityService(clock, events, config.security, access, filesystem),
         session=Session(filesystem),
     )

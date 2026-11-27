@@ -24,7 +24,7 @@ class CommandGroup(Enum):
     GENERAL = "Geral"
     FILESYSTEM = "Etapa 1 — Sistema de arquivos"
     IO = "Etapa 2 — Entrada/Saída"
-    SECURITY = "Etapa 3 — Segurança"
+    SECURITY = "Etapa 3 — Segurança e proteção"
     MEMORY = "Etapa 4 — Memória"
     PROCESSES = "Etapa 5 — Processos e concorrência"
 
@@ -55,10 +55,12 @@ class CommandResult:
 
 @dataclass(slots=True)
 class CommandContext:
-    """O que um handler pode acessar: o simulador e o registro de comandos."""
+    """O que um handler pode acessar: o simulador, o registro de comandos e,
+    em sessão interativa, uma forma de pedir um segredo sem eco na tela."""
 
     simulator: Simulator
     registry: "CommandRegistry"
+    ask_secret: Callable[[str], str] | None = None
 
 
 Handler = Callable[[CommandContext, argparse.Namespace], CommandResult]

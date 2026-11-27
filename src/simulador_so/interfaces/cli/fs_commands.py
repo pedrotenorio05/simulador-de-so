@@ -18,6 +18,7 @@ from simulador_so.interfaces.cli.commands import (
     CommandResult,
 )
 from simulador_so.interfaces.cli.fs_renderer import (
+    OwnerNames,
     render_compaction,
     render_created,
     render_file_contents,
@@ -146,7 +147,7 @@ def _read_file(context: CommandContext, args: argparse.Namespace) -> CommandResu
 def _stat(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     simulator = context.simulator
     info = simulator.filesystem.stat(args.caminho, cwd=simulator.session.cwd)
-    return CommandResult.of(*render_stat(info, _block_size(context)))
+    return CommandResult.of(*render_stat(info, _block_size(context), _names(context)))
 
 
 def _delete(context: CommandContext, args: argparse.Namespace) -> CommandResult:
@@ -171,7 +172,23 @@ def _configure_optional_path(parser: argparse.ArgumentParser) -> None:
 def _tree(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     simulator = context.simulator
     entry = simulator.filesystem.tree(args.caminho, cwd=simulator.session.cwd)
-    return CommandResult.of(*render_tree(entry))
+    return CommandResult.of(*render_tree(entry, _names(context) if args.long else None))
+
+
+def _configure_tree(parser: argparse.ArgumentParser) -> None:
+    _configure_optional_path(parser)
+    parser.add_argument(
+        "-l", dest="long", action="store_true", help="mostra modo, dono e grupo"
+    )
+
+
+def _names(context: CommandContext) -> OwnerNames:
+    identity = context.simulator.security.identity
+
+    def lookup(uid: int, gid: int) -> tuple[str, str]:
+        return identity.user_name(uid), identity.group_name(gid)
+
+    return lookup
 
 
 def _configure_cd(parser: argparse.ArgumentParser) -> None:
@@ -305,9 +322,9 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "tree",
             group,
-            "exibe a árvore ordenada, com tamanhos",
+            "exibe a árvore ordenada, com tamanhos (-l: permissões)",
             _tree,
-            _configure_optional_path,
+            _configure_tree,
         ),
         Command("cd", group, "muda o diretório de trabalho", _cd, _configure_cd),
         Command("pwd", group, "mostra o diretório de trabalho", _pwd),

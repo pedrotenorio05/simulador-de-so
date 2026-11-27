@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import ClassVar
 
 from simulador_so.filesystem.allocation import Extent
+from simulador_so.security.permissions import DEFAULT_DIRECTORY_MODE, DEFAULT_FILE_MODE
 
 
 class NodeKind(Enum):
@@ -51,9 +52,10 @@ class NodeMetadata:
 class FileSystemNode:
     """Base comum de diretórios e arquivos."""
 
-    __slots__ = ("inode", "metadata", "name", "parent")
+    __slots__ = ("group", "inode", "metadata", "mode", "name", "owner", "parent")
 
     kind: ClassVar[NodeKind]
+    default_mode: ClassVar[int]
 
     def __init__(
         self,
@@ -66,6 +68,10 @@ class FileSystemNode:
         self.name = name
         self.parent = parent
         self.metadata = metadata
+        # Dono, grupo e bits rwx (ver simulador_so.security.permissions).
+        self.owner = 0
+        self.group = 0
+        self.mode = self.default_mode
 
     @property
     def is_root(self) -> bool:
@@ -101,6 +107,7 @@ class Directory(FileSystemNode):
     __slots__ = ("_children",)
 
     kind = NodeKind.DIRECTORY
+    default_mode = DEFAULT_DIRECTORY_MODE
 
     def __init__(
         self,
@@ -145,6 +152,7 @@ class File(FileSystemNode):
     __slots__ = ("content_mode", "extent", "size")
 
     kind = NodeKind.FILE
+    default_mode = DEFAULT_FILE_MODE
 
     def __init__(
         self,

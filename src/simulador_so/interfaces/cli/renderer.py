@@ -3,6 +3,8 @@
 Nada aqui altera estado; são apenas funções de formatação.
 """
 
+import re
+
 from simulador_so import __version__
 from simulador_so.domain.errors import SimulatorError
 from simulador_so.interfaces.cli.commands import Command, CommandRegistry
@@ -21,9 +23,21 @@ def render_error(error: SimulatorError) -> str:
     return f"erro: {error.message}"
 
 
+_SECRET_OPTION = re.compile(r"(--password|--current)(\s+|=)(\"[^\"]*\"|'[^']*'|\S+)")
+
+
+def redact_secrets(line: str) -> str:
+    """Mascara os valores de ``--password`` e ``--current`` numa linha."""
+    return _SECRET_OPTION.sub(r"\1\2****", line)
+
+
 def render_echo(line: str) -> str:
-    """Eco de um comando lido de script, para a saída parecer uma sessão."""
-    return f"> {line}"
+    """Eco de um comando lido de script, para a saída parecer uma sessão.
+
+    Senhas nunca são ecoadas: os valores de ``--password`` e ``--current``
+    aparecem como ``****``.
+    """
+    return f"> {redact_secrets(line)}"
 
 
 def render_command_overview(registry: CommandRegistry) -> list[str]:

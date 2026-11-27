@@ -153,4 +153,4 @@ def test_interactive_prompt_shows_the_working_directory(
         return next(lines)
 
     shell.run_interactive(read_line=read_line)
-    assert prompts == ["simso:/> ", "simso:/> ", "simso:/dados> "]
+    assert prompts == ["root@simso:/> ", "root@simso:/> ", "root@simso:/dados> "]

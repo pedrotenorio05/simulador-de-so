@@ -15,6 +15,7 @@ Formato de script (também usado nos cenários de demonstração):
 """
 
 import contextlib
+import getpass
 import importlib
 import sys
 from collections.abc import Callable, Iterable, Sequence
@@ -37,7 +38,7 @@ EXIT_OK = 0
 EXIT_COMMAND_FAILED = 1
 EXIT_USAGE = 2
 
-PROMPT_TEMPLATE = "simso:{cwd}> "
+PROMPT_TEMPLATE = "{user}@simso:{cwd}> "
 EXPECT_FAILURE_PREFIX = "!"
 
 
@@ -45,15 +46,25 @@ class Shell:
     """Executa linhas de comando contra um simulador e escreve a saída."""
 
     def __init__(
-        self, simulator: Simulator, registry: CommandRegistry, out: TextIO
+        self,
+        simulator: Simulator,
+        registry: CommandRegistry,
+        out: TextIO,
+        *,
+        ask_secret: Callable[[str], str] | None = None,
     ) -> None:
-        self._context = CommandContext(simulator=simulator, registry=registry)
+        self._context = CommandContext(
+            simulator=simulator, registry=registry, ask_secret=ask_secret
+        )
         self._registry = registry
         self._out = out
 
     def prompt(self) -> str:
-        """Prompt interativo, com o diretório de trabalho atual."""
-        return PROMPT_TEMPLATE.format(cwd=self._context.simulator.session.cwd_path)
+        """Prompt interativo, com o usuário e o diretório de trabalho atuais."""
+        simulator = self._context.simulator
+        return PROMPT_TEMPLATE.format(
+            user=simulator.security.current_name(), cwd=simulator.session.cwd_path
+        )
 
     def execute(self, line: str) -> CommandResult:
         """Interpreta e executa uma linha; erros previstos são propagados."""
@@ -137,7 +148,13 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
         print(f"simulador_so: {render_error(error)}", file=sys.stderr)
         return EXIT_USAGE
     simulator = build_simulator(config)
-    shell = Shell(simulator, registry, out)
+    interactive = not args.commands and not args.script
+    shell = Shell(
+        simulator,
+        registry,
+        out,
+        ask_secret=getpass.getpass if interactive else None,
+    )
 
     if args.commands:
         return shell.run_script(args.commands, source="-c", echo=False)

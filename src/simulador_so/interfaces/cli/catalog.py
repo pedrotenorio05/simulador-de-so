@@ -8,6 +8,7 @@ from simulador_so.interfaces.cli import (
     fs_commands,
     general_commands,
     io_commands,
+    security_commands,
     storage_commands,
 )
 from simulador_so.interfaces.cli.commands import CommandRegistry
@@ -19,4 +20,5 @@ def build_registry() -> CommandRegistry:
     fs_commands.register(registry)
     io_commands.register(registry)
     storage_commands.register(registry)
+    security_commands.register(registry)
     return registry

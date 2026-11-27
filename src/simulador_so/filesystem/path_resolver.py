@@ -17,6 +17,7 @@ caractere nulo, sem caracteres de controle e sem espaços nas pontas do nome.
 """
 
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from simulador_so.domain.errors import (
@@ -32,6 +33,12 @@ CURRENT = "."
 PARENT = ".."
 MAX_NAME_BYTES = 255
 MAX_PATH_BYTES = 4096
+
+TraverseCheck = Callable[[Directory], None]
+"""Chamada para cada diretório em que a resolução procura um componente.
+
+O sistema de arquivos usa esse gancho para exigir a permissão de travessia
+(``x``); ela lança uma exceção se a travessia não for permitida."""
 
 
 def validate_name(name: str) -> str:
@@ -102,21 +109,38 @@ class PathResolver:
     def root(self) -> Directory:
         return self._root
 
-    def resolve(self, path: str, cwd: Directory | None = None) -> FileSystemNode:
+    def resolve(
+        self,
+        path: str,
+        cwd: Directory | None = None,
+        traverse: TraverseCheck | None = None,
+    ) -> FileSystemNode:
         """Devolve o nó apontado por ``path``; ele precisa existir."""
         parsed = parse_path(path)
-        node = self._walk(self._start(parsed, cwd), parsed.components, parsed.text)
+        node = self._walk(
+            self._start(parsed, cwd), parsed.components, parsed.text, traverse
+        )
         if parsed.trailing_slash and not isinstance(node, Directory):
             raise NotDirectory(f"não é um diretório: {node.path}")
         return node
 
-    def resolve_directory(self, path: str, cwd: Directory | None = None) -> Directory:
-        node = self.resolve(path, cwd)
+    def resolve_directory(
+        self,
+        path: str,
+        cwd: Directory | None = None,
+        traverse: TraverseCheck | None = None,
+    ) -> Directory:
+        node = self.resolve(path, cwd, traverse)
         if not isinstance(node, Directory):
             raise NotDirectory(f"não é um diretório: {node.path}")
         return node
 
-    def resolve_parent(self, path: str, cwd: Directory | None = None) -> ParentLookup:
+    def resolve_parent(
+        self,
+        path: str,
+        cwd: Directory | None = None,
+        traverse: TraverseCheck | None = None,
+    ) -> ParentLookup:
         """Resolve o diretório pai de uma entrada que será criada.
 
         O último componente é o nome da nova entrada e precisa ser um nome
@@ -126,11 +150,11 @@ class PathResolver:
         parsed = parse_path(path)
         if not parsed.components or parsed.components[-1] in (CURRENT, PARENT):
             existing = self._walk(
-                self._start(parsed, cwd), parsed.components, parsed.text
+                self._start(parsed, cwd), parsed.components, parsed.text, traverse
             )
             raise AlreadyExists(f"já existe: {existing.path}")
         parent = self._walk(
-            self._start(parsed, cwd), parsed.components[:-1], parsed.text
+            self._start(parsed, cwd), parsed.components[:-1], parsed.text, traverse
         )
         if not isinstance(parent, Directory):
             raise NotDirectory(f"não é um diretório: {parent.path}")
@@ -140,12 +164,18 @@ class PathResolver:
         return self._root if parsed.absolute or cwd is None else cwd
 
     def _walk(
-        self, start: Directory, components: tuple[str, ...], requested: str
+        self,
+        start: Directory,
+        components: tuple[str, ...],
+        requested: str,
+        traverse: TraverseCheck | None = None,
     ) -> FileSystemNode:
         node: FileSystemNode = start
         for component in components:
             if not isinstance(node, Directory):
                 raise NotDirectory(f"não é um diretório: {node.path}")
+            if traverse is not None:
+                traverse(node)
             if component == CURRENT:
                 continue
             if component == PARENT:

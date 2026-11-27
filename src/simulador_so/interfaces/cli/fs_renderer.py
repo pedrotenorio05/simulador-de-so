@@ -4,7 +4,7 @@ Nada aqui calcula regra de negócio: os números vêm dos instantâneos e do
 relatório de disco produzidos pelo serviço do FS.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from simulador_so.domain.units import format_bytes
 from simulador_so.filesystem.allocation import ExternalFragmentation
@@ -17,6 +17,7 @@ from simulador_so.filesystem.service import (
     FileSystemStatus,
     TreeEntry,
 )
+from simulador_so.security.permissions import format_mode
 
 MAP_COLUMNS = 32
 MAP_GROUP = 8
@@ -70,10 +71,18 @@ def block_ranges(blocks: Iterable[int]) -> str:
 # --- árvore -------------------------------------------------------------------
 
 
-def render_tree(root: TreeEntry) -> list[str]:
-    """Árvore no estilo do utilitário ``tree``, com resumo de contagens."""
+OwnerNames = Callable[[int, int], tuple[str, str]]
+"""Traduz (uid, gid) para (nome do dono, nome do grupo)."""
+
+
+def render_tree(root: TreeEntry, names: OwnerNames | None = None) -> list[str]:
+    """Árvore no estilo do utilitário ``tree``, com resumo de contagens.
+
+    Com ``names`` (opção ``-l``), cada linha mostra modo, dono e grupo.
+    Diretórios que o usuário não pode listar aparecem sem conteúdo, marcados.
+    """
     if not root.is_directory:
-        return [_tree_label(root, root.path)]
+        return [_tree_label(root, names, root.path)]
     lines = [root.path]
     directories = files = 0
 
@@ -81,13 +90,16 @@ def render_tree(root: TreeEntry) -> list[str]:
         nonlocal directories, files
         for index, child in enumerate(children):
             last = index == len(children) - 1
-            lines.append(f"{prefix}{'└── ' if last else '├── '}{_tree_label(child)}")
+            branch = "└── " if last else "├── "
+            lines.append(f"{prefix}{branch}{_tree_label(child, names)}")
             if child.is_directory:
                 directories += 1
                 walk(child.children, prefix + ("    " if last else "│   "))
             else:
                 files += 1
 
+    if names is not None:
+        lines[0] = f"{_long_prefix(root, names)}{root.path}"
     walk(root.children, "")
     lines.append("")
     lines.append(
@@ -97,12 +109,31 @@ def render_tree(root: TreeEntry) -> list[str]:
     return lines
 
 
-def _tree_label(entry: TreeEntry, name: str | None = None) -> str:
+def _tree_label(
+    entry: TreeEntry, names: OwnerNames | None, name: str | None = None
+) -> str:
     label = name if name is not None else entry.name
+    prefix = _long_prefix(entry, names) if names is not None else ""
     if entry.is_directory:
-        return f"{label}/"
+        denied = " [sem permissão para listar]" if entry.denied else ""
+        return f"{prefix}{label}/{denied}"
     assert entry.size is not None
-    return f"{label} ({format_bytes(entry.size)})"
+    return f"{prefix}{label} ({format_bytes(entry.size)})"
+
+
+def _long_prefix(entry: TreeEntry, names: OwnerNames) -> str:
+    owner, group = names(entry.owner, entry.group)
+    mode = format_mode(entry.mode, directory=entry.is_directory)
+    return f"{mode} {owner}:{group} "
+
+
+def render_ownership(info: FileInfo | DirectoryInfo, names: OwnerNames) -> str:
+    owner, group = names(info.owner, info.group)
+    directory = isinstance(info, DirectoryInfo)
+    return (
+        f"permissões: {format_mode(info.mode, directory=directory)} "
+        f"({info.mode:03o}); dono: {owner}; grupo: {group}"
+    )
 
 
 # --- arquivos -----------------------------------------------------------------
@@ -189,11 +220,15 @@ def render_file_contents(info: FileInfo, block_size: int) -> list[str]:
     return lines
 
 
-def render_stat(info: FileInfo | DirectoryInfo, block_size: int) -> list[str]:
+def render_stat(
+    info: FileInfo | DirectoryInfo, block_size: int, names: OwnerNames | None = None
+) -> list[str]:
+    ownership = [render_ownership(info, names)] if names is not None else []
     if isinstance(info, DirectoryInfo):
         return [
             f"diretório: {info.path}",
             f"inode: {info.inode}",
+            *ownership,
             f"entradas: {info.entries}",
             f"criado em: {info.created_at} ms; modificado em: {info.modified_at} ms",
             "blocos: nenhum (diretórios ficam nos metadados reservados)",
@@ -201,6 +236,7 @@ def render_stat(info: FileInfo | DirectoryInfo, block_size: int) -> list[str]:
     return [
         f"arquivo: {info.path}",
         f"inode: {info.inode}",
+        *ownership,
         f"tamanho lógico: {render_size(info.size)}",
         f"conteúdo: {info.content_mode.value}",
         f"criado em: {info.created_at} ms; modificado em: {info.modified_at} ms",

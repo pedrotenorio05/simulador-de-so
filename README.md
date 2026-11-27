@@ -17,7 +17,7 @@ gerenciamento de memória e processos/concorrência.
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
-| 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | ⏳ planejada |
+| 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | 🔄 em andamento: usuários, autenticação e permissões prontos; criptografia e integridade a seguir |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
 
@@ -78,9 +78,9 @@ Dentro da sessão, `help` lista os comandos agrupados por etapa e
 | `create <caminho> <tamanho>` | cria um arquivo sintético com o tamanho lógico informado (ex.: `10KiB`) e aloca seus blocos |
 | `write_file <caminho> <texto>` | substitui o conteúdo de um arquivo **existente** (texto em UTF-8) e realoca seus blocos |
 | `read_file <caminho>` | lê o arquivo a partir dos blocos: tamanho, blocos, fragmentação e conteúdo |
-| `stat <caminho>` | metadados e blocos de um arquivo ou diretório, sem ler o conteúdo |
+| `stat <caminho>` | metadados (inclusive permissões, dono e grupo) e blocos, sem ler o conteúdo |
 | `delete <caminho>` | remove um arquivo e libera seus blocos (diretórios exigem `rmdir`) |
-| `tree [caminho]` | exibe a árvore em ordem alfabética, com tamanhos |
+| `tree [-l] [caminho]` | exibe a árvore em ordem alfabética, com tamanhos; `-l` mostra modo, dono e grupo |
 | `cd [caminho]` / `pwd` | muda / mostra o diretório de trabalho (o prompt também o exibe) |
 | `fs_status [-d]` | ocupação do disco, fragmentação interna e externa e compactação; `-d` acrescenta o mapa de blocos, os proprietários e a alocação de cada arquivo |
 | `fs_compact` | compacta o disco (alocação contígua): move os arquivos para o início e junta o espaço livre |
@@ -94,17 +94,17 @@ Exemplos completos:
 (alocação contígua, fragmentação externa e compactação).
 
 ```text
-simso:/> mkdir -p /sistema/logs
+root@simso:/> mkdir -p /sistema/logs
 diretório criado: /sistema
 diretório criado: /sistema/logs
-simso:/> create /sistema/logs/app.log 10KiB
+root@simso:/> create /sistema/logs/app.log 10KiB
 arquivo criado: /sistema/logs/app.log — 10 KiB (10240 B), conteúdo sintético
   blocos de dados: 2-4 (3 blocos)
   bloco de índice: 1 (overhead de metadados, não conta como dado)
   capacidade alocada a dados: 12 KiB (12288 B)
   bytes válidos no último bloco: 2 KiB (2048 B) de 4 KiB
   fragmentação interna: 2 KiB (2048 B) — 50% do último bloco, 16,7% do espaço alocado
-simso:/> tree
+root@simso:/> tree
 /
 └── sistema/
     └── logs/
@@ -136,9 +136,24 @@ Exemplos completos: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt)
 [`etapa2_armazenamento.txt`](tests/acceptance/scenarios/etapa2_armazenamento.txt)
 (RAID e SSD).
 
+**Etapa 3 — Segurança e proteção**
+
+| Comando | Descrição |
+|---|---|
+| `login <usuário> [--password S]` | autentica; sem `--password`, a senha é pedida sem eco (só no modo interativo) |
+| `logout` / `whoami` | encerra a sessão / mostra o usuário atual |
+| `passwd [usuário] [--password S] [--current S]` | troca a própria senha (exige a atual) ou, se administrador, a de outro usuário |
+| `user_add <nome> [--password S] [--admin] [--groups G1,G2] [--home]` | cria um usuário (exige administrador); `--home` cria `/home/<nome>` com modo 700 |
+| `group_add <nome> [--members U1,U2]` | cria um grupo (exige administrador) |
+| `user_list` | usuários, grupos e situação (administrador, sem senha, bloqueado) |
+| `user_unlock <usuário>` | desbloqueia uma conta após falhas seguidas (exige administrador) |
+| `chmod <modo> <caminho>` | altera as permissões, em octal (ex.: `750`); só o dono ou um administrador |
+| `chown <dono>[:grupo] <caminho>` | altera dono e/ou grupo (`:grupo` muda só o grupo); exige administrador |
+| `audit_log [--last N]` | log de auditoria: logins, negações, alterações e alertas (exige administrador) |
+
 ```text
-simso:/> io_submit read 98 183 37 122 14
-simso:/> io_schedule --algorithm sstf --head 53
+root@simso:/> io_submit read 98 183 37 122 14
+root@simso:/> io_schedule --algorithm sstf --head 53
 escalonamento SSTF — cabeça inicial na trilha 53, sentido crescente
 ordem: 53 → 37 → 14 → 98 → 122 → 183
 
@@ -285,7 +300,7 @@ num único trecho.
 - Na indexada, `fs_compact` recusa com `CompactionNotApplicable`.
 
 ```text
-simso:/> fs_compact
+root@simso:/> fs_compact
 compactação concluída: 2 arquivos movidos, 4 blocos copiados
   /c: blocos 5-6 → 3-4
   /e: blocos 9-10 → 5-6
@@ -474,10 +489,105 @@ Scripts e cenários de demonstração seguem as regras abaixo:
   tiver sucesso, o script é interrompido como falho. Isso permite demonstrar
   rejeições previstas, como criar um arquivo cujo diretório pai não existe.
 
+- senhas nunca são ecoadas: os valores de `--password` e `--current`
+  aparecem como `****` (inclusive com `--password=valor` e entre aspas).
+  Ainda assim, prefira o modo interativo para senhas reais: o arquivo de
+  script continua contendo a senha em texto claro.
+
 Exemplo: [`tests/acceptance/scenarios/etapa0_fundacao.txt`](tests/acceptance/scenarios/etapa0_fundacao.txt).
 
 Códigos de saída: `0` sucesso, `1` comando falhou, `2` erro de uso (opção
 inválida, script inexistente).
+
+## Segurança (etapa 3)
+
+> **Aviso:** a segurança deste simulador é **didática**. Ela demonstra
+> conceitos dentro de um processo Python comum e não protege dados reais:
+> quem executa o programa pode inspecionar a memória e o código.
+
+### Usuários, grupos e sessão
+
+- O simulador inicia com o usuário `root` (uid 0), **sem senha**, e a sessão
+  já autenticada como ele, como no primeiro boot de um sistema. Defina uma
+  senha com `passwd` antes de sair: uma conta sem senha não aceita login, e o
+  `logout` avisa quando nenhuma conta administrativa poderia voltar.
+- Cada usuário criado ganha um grupo privado com o mesmo nome e o mesmo
+  número (uids a partir de 1000). Grupos criados com `group_add` começam no
+  gid 2000. O grupo `admin` (gid 1) concede privilégio administrativo.
+- Nomes de usuário e de grupo: letras minúsculas, dígitos, `_` e `-`,
+  começando por letra ou `_`, até 32 caracteres.
+- Depois de `logout`, a sessão fica sem usuário e **toda** operação no
+  sistema de arquivos é recusada até um novo `login`.
+- Os grupos de um usuário são lidos no login; mudanças de grupo valem a
+  partir do login seguinte.
+
+### Senhas e autenticação
+
+- Senhas são guardadas apenas como hash **PBKDF2-HMAC-SHA256** com sal
+  aleatório de 16 bytes (módulo `secrets`) e 600 mil iterações, a
+  recomendação atual da OWASP. O número de iterações fica gravado com cada
+  hash. A comparação usa `hmac.compare_digest` (tempo constante).
+- Tamanho mínimo: 8 caracteres.
+- Toda falha de login mostra a **mesma** mensagem (usuário inexistente,
+  senha errada, conta sem senha ou bloqueada) e custa o mesmo tempo, para não
+  revelar quais contas existem. O motivo real fica só na auditoria.
+- Após **3 falhas seguidas**, a conta é bloqueada até um administrador usar
+  `user_unlock`. Um login correto zera o contador.
+- Uma falha de login não encerra a sessão atual.
+- Senhas não aparecem em saídas, eventos, auditoria nem na representação
+  textual dos objetos.
+
+### Permissões
+
+Cada arquivo e diretório tem dono, grupo e modo `rwx` em três classes.
+Novos arquivos nascem com `644` (`-rw-r--r--`) e diretórios com `755`
+(`drwxr-xr-x`), pertencentes a quem os criou.
+
+A checagem acontece **dentro** do sistema de arquivos, em toda operação,
+qualquer que seja a interface. Exatamente **uma** classe é consultada, na
+ordem dono → grupo → outros: se você é o dono, valem só os bits do dono,
+mesmo que os de "outros" sejam mais permissivos. Administradores (`root` e
+membros de `admin`) têm acesso total.
+
+| Operação | Permissão exigida |
+|---|---|
+| ler um arquivo (`read_file`) | `r` no arquivo |
+| gravar (`write_file`) | `w` no arquivo |
+| listar um diretório (`tree`) | `r` no diretório |
+| atravessar um diretório (qualquer caminho que passe por ele, `cd`) | `x` em **cada** diretório do caminho |
+| criar ou remover entradas (`create`, `mkdir`, `delete`, `rmdir`) | `w` e `x` no diretório pai |
+| `chmod` | ser o dono ou administrador |
+| `chown`, `fs_format`, `fs_compact`, `fs_status` | administrador |
+
+No `tree`, um subdiretório que você pode atravessar mas não listar aparece
+marcado com `[sem permissão para listar]`. As mensagens de negação dizem
+qual permissão faltou, em qual caminho, qual classe foi aplicada e o modo
+do nó, por exemplo:
+
+```text
+bob@simso:/> read_file /home/alice/notas.txt
+erro: permissão negada: bob não tem permissão de execução (travessia) em
+/home/alice (classe aplicada: outros; modo drwx------)
+```
+
+Caminhos alternativos (relativos, com `..`, `.` ou barras repetidas) passam
+pela mesma resolução e pelas mesmas checagens.
+
+### Modo núcleo
+
+Serviços internos (como o antivírus, a seguir) precisam ler blocos de
+qualquer arquivo. Para isso existe o **modo núcleo**, uma elevação
+temporária que só o código do simulador pode pedir: não há comando, opção
+ou usuário que a ative pela CLI. Cada elevação é registrada na auditoria com
+o usuário que a originou e o motivo.
+
+### Auditoria
+
+O `audit_log` registra, com horário lógico: logins (permitidos e negados, com
+o motivo real), logouts, bloqueios de conta (como alerta), criação de
+usuários e grupos, trocas de senha, `chmod`/`chown`, negações de acesso no
+sistema de arquivos e elevações ao modo núcleo. Só administradores podem
+consultá-lo.
 
 ## Convenções
 
@@ -508,7 +618,7 @@ src/simulador_so/
 ├── __main__.py           # python -m simulador_so
 ├── app.py                # Simulator: contexto único e composição dos serviços
 ├── config.py             # configuração imutável e validada
-├── session.py            # sessão do usuário: diretório de trabalho
+├── session.py            # sessão: diretório de trabalho
 ├── domain/               # independente da interface
 │   ├── errors.py         # hierarquia de exceções
 │   ├── validation.py     # validações reutilizáveis de argumentos
@@ -522,6 +632,13 @@ src/simulador_so/
 │   ├── allocation.py     # AllocationStrategy, alocação indexada e contígua, compactação
 │   ├── service.py        # FileSystemService: único ponto que altera árvore e disco
 │   └── diagnostics.py    # invariantes e relatório de ocupação do disco
+├── security/             # etapa 3
+│   ├── identity.py       # usuários, grupos e o cadastro (IdentityStore)
+│   ├── authentication.py # hash PBKDF2, verificação e bloqueio de contas
+│   ├── permissions.py    # Credentials, regra rwx (decide), modos
+│   ├── access.py         # AccessControl: credenciais da sessão e modo núcleo
+│   ├── audit.py          # log de auditoria
+│   └── service.py        # SecurityService: sessão, administração, auditoria
 ├── io/                   # etapa 2
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
@@ -540,12 +657,13 @@ src/simulador_so/
     ├── io_renderer.py
     ├── storage_commands.py
     ├── storage_renderer.py
+    ├── security_commands.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
 ```
 
-Os pacotes das próximas etapas (`security/`, `memory/`, `processes/`) são
+Os pacotes das próximas etapas (`memory/`, `processes/`) são
 acrescentados quando cada etapa começa.
 
 As dependências seguem uma direção: a interface chama serviços, e serviços
@@ -620,11 +738,20 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
   - o disco não tem tempo de acesso nem geometria física: trilhas,
     escalonamento e latência pertencem à etapa de E/S;
   - não há links simbólicos ou físicos: cada nó tem um único pai;
-  - não há renomear/mover, permissões nem proprietários (permissões chegam
-    na etapa 3);
+  - não há renomear/mover;
   - `rmdir` não tem modo recursivo; diretórios são esvaziados entrada a
     entrada;
   - `write_file` sobrescreve o conteúdo inteiro de um arquivo existente; não
     há escrita parcial nem acréscimo ao final;
   - `mkdir -p` não aceita `..` depois de um componente que ainda não existe
     (ex.: `mkdir -p /novo/../x`).
+- Segurança:
+  - é didática: protege o estado simulado dentro do processo, não dados
+    reais (ver o aviso em "Segurança");
+  - não há bits especiais (setuid, setgid, sticky), ACLs, `umask` nem
+    modo simbólico no `chmod` (`u+x`): só octal;
+  - não há `su`/`sudo`: trocar de usuário é um novo `login`;
+  - não há remoção de usuários ou grupos nem retirada de membros;
+  - as credenciais (grupos) são fixadas no login; o bloqueio de conta é
+    por falhas seguidas, sem expiração por tempo;
+  - `chown` só é permitido a administradores, como no Linux.
