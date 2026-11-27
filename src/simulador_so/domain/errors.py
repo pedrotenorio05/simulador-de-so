@@ -112,6 +112,24 @@ class FileTooLarge(FileSystemError):
     code = "arquivo_grande_demais"
 
 
+class StorageError(SimulatorError):
+    """Base das falhas dos dispositivos de armazenamento (RAID, SSD)."""
+
+    code = "erro_armazenamento"
+
+
+class DataUnavailable(StorageError):
+    """O arranjo perdeu membros demais: os dados não podem ser lidos nem gravados."""
+
+    code = "dados_indisponiveis"
+
+
+class RebuildNotPossible(StorageError):
+    """A reconstrução de um membro não é possível no estado atual do arranjo."""
+
+    code = "reconstrucao_impossivel"
+
+
 class AllocationConflict(FileSystemError):
     """Tentativa de alocar um bloco ocupado ou liberar um bloco que não é do
     proprietário (dupla alocação ou dupla liberação)."""
