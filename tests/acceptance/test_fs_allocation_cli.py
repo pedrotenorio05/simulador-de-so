@@ -5,12 +5,15 @@ from pathlib import Path
 
 import pytest
 
+from simulador_so.app import Simulator
 from simulador_so.interfaces.cli.shell import (
     EXIT_COMMAND_FAILED,
     EXIT_OK,
     EXIT_USAGE,
+    Shell,
     main,
 )
+from simulador_so.io.models import Operation
 
 SCENARIO = Path(__file__).parent / "scenarios" / "etapa1_alocacao.txt"
 
@@ -62,10 +65,12 @@ def test_allocation_scenario() -> None:
     assert "blocos: 6 livres, 6 de dados, 3 de índice" in final
 
 
-def test_stat_does_not_read_content() -> None:
-    _, output = run("create /f 1KiB", "stat /f", "sim_status")
-    assert "inode: 2" in output
-    assert "eventos registrados: 1" in output  # só o file_created; stat não lê
+def test_stat_does_not_read_content(shell: Shell, simulator: Simulator) -> None:
+    shell.run_script(["create /f 1KiB", "stat /f"])
+    names = [event.name for event in simulator.events.history]
+    assert "fs/file_created" in names
+    assert "fs/file_read" not in names  # stat não lê o conteúdo
+    assert all(r.operation is Operation.WRITE for r in simulator.io.pending)
 
 
 def test_read_file_reports_blocks_and_content() -> None:

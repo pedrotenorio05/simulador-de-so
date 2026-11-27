@@ -1,0 +1,34 @@
+# Etapa 2 — Entrada/Saída: requisições de disco e escalonamento da cabeça.
+# Executar com:
+#   python -m simulador_so --script tests/acceptance/scenarios/etapa2_io.txt
+#
+# Cobre os testes de aceitação 1 a 4 da etapa. HDD de 200 trilhas.
+
+# 1. Gravação e leitura de arquivo geram requisições rastreáveis.
+fs_format --block-size 4KiB --blocks 200
+create /dados.bin 0
+write_file /dados.bin "conteúdo gravado em disco"
+read_file /dados.bin
+disk_status
+io_schedule --algorithm fcfs --head 0
+
+# 2. SSTF com a cabeça na trilha 53 e a fila 98, 183, 37, 122, 14:
+#    53 → 37 → 14 → 98 → 122 → 183, total de 208 trilhas.
+io_submit read 98 183 37 122 14
+io_schedule --algorithm sstf --head 53
+
+# 3. FCFS mantém a ordem de chegada.
+io_submit read 98 183 37 122 14
+io_schedule --algorithm fcfs --head 53
+
+# 4. SCAN e C-SCAN respeitam o sentido e os limites do disco.
+io_submit read 98 183 37 122 14
+io_schedule --algorithm scan --head 53 --direction up
+io_submit read 98 183 37 122 14
+io_schedule --algorithm cscan --head 53 --direction up
+
+# Comparação dos quatro algoritmos na mesma fila, sem atendê-la.
+io_submit read 98 183 37 122 14
+io_compare --head 53 --direction up
+io_clear
+disk_status

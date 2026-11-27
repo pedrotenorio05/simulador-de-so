@@ -62,7 +62,11 @@ def test_unknown_command_raises() -> None:
 
 def test_groups_follow_stage_order_and_omit_empty_groups() -> None:
     grouped = _registry_with_echo().by_group()
-    assert list(grouped) == [CommandGroup.GENERAL, CommandGroup.FILESYSTEM]
+    assert list(grouped) == [
+        CommandGroup.GENERAL,
+        CommandGroup.FILESYSTEM,
+        CommandGroup.IO,
+    ]
     assert [c.name for c in grouped[CommandGroup.GENERAL]] == [
         "exit",
         "help",

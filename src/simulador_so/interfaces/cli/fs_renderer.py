@@ -43,7 +43,10 @@ def render_size(size: int) -> str:
 def percent(part: int, whole: int) -> str:
     if whole == 0:
         return "0%"
-    text = f"{100 * part / whole:.1f}".rstrip("0").rstrip(".")
+    value = 100 * part / whole
+    if part < whole:
+        value = min(value, 99.9)  # não arredonda para 100% o que não é inteiro
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
     return f"{text.replace('.', ',')}%"
 
 

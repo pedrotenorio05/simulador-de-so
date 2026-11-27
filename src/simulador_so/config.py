@@ -12,13 +12,19 @@ from enum import Enum
 
 from simulador_so.domain.errors import ConfigurationError, InvalidArgument
 from simulador_so.domain.units import KIB, format_bytes
-from simulador_so.domain.validation import require_int, require_non_negative_int
+from simulador_so.domain.validation import (
+    require_int,
+    require_non_negative_int,
+    require_positive_int,
+)
+from simulador_so.io.models import Direction, SchedulingAlgorithm
 
 DEFAULT_SEED = 42
 
 MIN_BLOCK_SIZE = 512
 MAX_BLOCK_SIZE = 64 * KIB
 MAX_TOTAL_BLOCKS = 1 << 20
+MAX_TRACKS = 100_000
 
 
 class AllocationMethod(Enum):
@@ -99,6 +105,38 @@ class FileSystemConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class IOConfig:
+    """Disco rígido simulado usado pela etapa de E/S.
+
+    - ``tracks``: número de trilhas (0 a ``tracks - 1``); padrão 200, como nos
+      exemplos clássicos de escalonamento.
+    - ``initial_head`` e ``direction``: posição e sentido iniciais da cabeça.
+    - ``algorithm``: escalonador usado quando nenhum é indicado.
+    """
+
+    tracks: int = 200
+    initial_head: int = 0
+    direction: Direction = Direction.UP
+    algorithm: SchedulingAlgorithm = SchedulingAlgorithm.FCFS
+
+    def __post_init__(self) -> None:
+        with _configuration_errors():
+            require_positive_int(self.tracks, "número de trilhas")
+            require_non_negative_int(self.initial_head, "posição inicial da cabeça")
+        if self.tracks > MAX_TRACKS:
+            raise ConfigurationError(f"número de trilhas acima de {MAX_TRACKS}")
+        if self.initial_head >= self.tracks:
+            raise ConfigurationError(
+                f"cabeça na trilha {self.initial_head}, mas o disco tem "
+                f"{self.tracks} trilhas (0 a {self.tracks - 1})"
+            )
+        if not isinstance(self.direction, Direction):
+            raise ConfigurationError(f"sentido inválido: {self.direction!r}")
+        if not isinstance(self.algorithm, SchedulingAlgorithm):
+            raise ConfigurationError(f"algoritmo inválido: {self.algorithm!r}")
+
+
+@dataclass(frozen=True, slots=True)
 class SimulatorConfig:
     """Parâmetros globais da simulação.
 
@@ -109,9 +147,12 @@ class SimulatorConfig:
 
     seed: int = DEFAULT_SEED
     filesystem: FileSystemConfig = field(default_factory=FileSystemConfig)
+    io: IOConfig = field(default_factory=IOConfig)
 
     def __post_init__(self) -> None:
         with _configuration_errors():
             require_non_negative_int(self.seed, "seed")
         if not isinstance(self.filesystem, FileSystemConfig):
             raise ConfigurationError("configuração do sistema de arquivos inválida")
+        if not isinstance(self.io, IOConfig):
+            raise ConfigurationError("configuração de E/S inválida")

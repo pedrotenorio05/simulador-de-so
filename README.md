@@ -16,7 +16,7 @@ gerenciamento de memória e processos/concorrência.
 |---|---|---|
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
-| 2 — Entrada/Saída | requisições de disco, FCFS/SSTF/SCAN, HDD/SSD, RAID | ⏳ planejada |
+| 2 — Entrada/Saída | requisições de disco e escalonamento FCFS/SSTF/SCAN/C-SCAN ✅; SSD e RAID 🚧 | 🚧 em desenvolvimento |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | ⏳ planejada |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
@@ -111,6 +111,35 @@ simso:/> tree
         └── app.log (10 KiB)
 
 2 diretórios, 1 arquivo
+```
+
+**Etapa 2 — Entrada/Saída**
+
+| Comando | Descrição |
+|---|---|
+| `io_submit {read,write} <trilha...> [-b]` | enfileira requisições por trilha; com `-b`, as posições são blocos do FS |
+| `io_schedule [-a ALGORITMO] [--head T] [--direction up\|down]` | atende a fila e mostra cada movimento; `--head`/`--direction` reposicionam a cabeça antes |
+| `io_compare [--head T] [--direction up\|down]` | compara FCFS, SSTF, SCAN e C-SCAN na fila atual, **sem** atendê-la |
+| `disk_status` | HDD, cabeça, mapeamento bloco → trilha, fila e total percorrido |
+| `io_clear` | descarta a fila sem atendê-la |
+
+Exemplo completo: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt).
+
+```text
+simso:/> io_submit read 98 183 37 122 14
+simso:/> io_schedule --algorithm sstf --head 53
+escalonamento SSTF — cabeça inicial na trilha 53, sentido crescente
+ordem: 53 → 37 → 14 → 98 → 122 → 183
+
+   #  movimento  trilhas  requisição
+   1  53 → 37         16  #3 leitura na trilha 37 (manual)
+   2  37 → 14         23  #5 leitura na trilha 14 (manual)
+   3  14 → 98         84  #1 leitura na trilha 98 (manual)
+   4  98 → 122        24  #4 leitura na trilha 122 (manual)
+   5  122 → 183       61  #2 leitura na trilha 183 (manual)
+
+deslocamento total: 208 trilhas (média de 41,6 por requisição, 5 atendidas)
+cabeça ao final: trilha 183, sentido crescente
 ```
 
 ## Sistema de arquivos (etapa 1)
@@ -276,6 +305,71 @@ em um de dois modos, exibidos por `read_file` e `stat`:
   relógio lógico e os blocos envolvidos; `sim_status` mostra a contagem.
 - Cada nó recebe um número de inode único, nunca reaproveitado.
 
+## Entrada/Saída (etapa 2)
+
+### HDD simulado
+
+O disco rígido tem **200 trilhas** (0 a 199), como nos exemplos clássicos, e
+uma cabeça com posição e sentido. A cabeça começa na trilha 0, no sentido
+crescente. O custo de um acesso é o **deslocamento da cabeça, em trilhas**;
+não há modelo de rotação nem de tempo de transferência.
+
+**Conversão bloco lógico → trilha.** Os blocos do sistema de arquivos são
+distribuídos em ordem e por igual entre as trilhas:
+
+    trilha = ⌊bloco × trilhas / total_de_blocos⌋
+
+Com o disco padrão (1024 blocos), o bloco 512 fica na trilha 100. A conversão
+acompanha a geometria atual: depois de um `fs_format`, ela muda junto.
+
+### Requisições geradas pelo sistema de arquivos
+
+O FS não conhece a E/S. O serviço de E/S **assina os eventos** do FS e
+converte os blocos envolvidos em requisições, uma por bloco, de tamanho igual
+ao bloco:
+
+| Evento do FS | Requisições |
+|---|---|
+| criar arquivo (`create`) | gravação do bloco de índice (o conteúdo sintético não é gravado) |
+| gravar (`write_file`) | gravação do bloco de índice e de todos os blocos de dados |
+| ler (`read_file`) | leitura do bloco de índice e de todos os blocos de dados |
+| compactar (`fs_compact`) | para cada bloco movido: leitura da origem e gravação do destino |
+| formatar (`fs_format`) | descarta a fila, que se referia ao disco antigo |
+
+`mkdir`, `rmdir`, `delete` e `stat` só alteram ou leem metadados e não geram
+E/S. Cada requisição registra número, operação, trilha, bloco, tamanho,
+instante de chegada (relógio lógico) e origem — por exemplo,
+`fs:/dados.bin (gravação)`.
+
+As requisições se acumulam na fila e são atendidas em lote por
+`io_schedule`, o que permite ver a ordem que cada algoritmo escolhe.
+
+### Escalonadores
+
+| Algoritmo | Regra |
+|---|---|
+| FCFS | ordem de chegada (instante e, depois, número da requisição) |
+| SSTF | a mais próxima da cabeça; em empate, a de **menor trilha** e, depois, a que chegou antes |
+| SCAN | atende tudo no sentido atual; se restarem requisições do outro lado, vai **até a borda** do disco e inverte |
+| C-SCAN | atende só no sentido atual; se restarem requisições, vai até a borda, **volta à borda oposta** e continua no mesmo sentido |
+
+Convenções que afetam o total:
+
+- **SCAN:** a ida até a borda conta no deslocamento e aparece como movimento
+  "até o limite". Se nada restar do outro lado, a cabeça para na última
+  requisição atendida (não vai à borda sem motivo).
+- **C-SCAN:** a ida até a borda **e** o retorno de borda a borda contam no
+  total; o relatório mostra quanto de cada.
+- Requisições na trilha onde a cabeça está são atendidas sem deslocamento.
+- Requisições ao **mesmo bloco** ficam na mesma trilha e são atendidas na
+  ordem de chegada, em qualquer algoritmo: uma leitura nunca passa à frente
+  de uma gravação anterior no mesmo bloco.
+
+Conferência com a fila clássica (cabeça em 53; 98, 183, 37, 122, 14, 124,
+65, 67): FCFS 640, SSTF 236, SCAN rumo a 0 236 e C-SCAN crescente 382
+trilhas (183 sem o retorno). Para a fila do guia (98, 183, 37, 122, 14),
+o SSTF percorre 53 → 37 → 14 → 98 → 122 → 183, **208 trilhas**.
+
 ### Formato de script
 
 Scripts e cenários de demonstração seguem as regras abaixo:
@@ -337,19 +431,26 @@ src/simulador_so/
 │   ├── allocation.py     # AllocationStrategy, alocação indexada e contígua, compactação
 │   ├── service.py        # FileSystemService: único ponto que altera árvore e disco
 │   └── diagnostics.py    # invariantes e relatório de ocupação do disco
+├── io/                   # etapa 2
+│   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
+│   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
+│   ├── scheduler.py      # FCFS, SSTF, SCAN e C-SCAN (funções puras)
+│   └── service.py        # IOService: fila, histórico e assinatura dos eventos do FS
 └── interfaces/cli/       # só tradução de texto e apresentação
     ├── commands.py       # tipos e registro de comandos
     ├── catalog.py        # reúne os comandos de todas as etapas
     ├── general_commands.py
     ├── fs_commands.py
     ├── fs_renderer.py
+    ├── io_commands.py
+    ├── io_renderer.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
 ```
 
-Os pacotes das próximas etapas (`io/`, `security/`, `memory/`,
-`processes/`) são acrescentados quando cada etapa começa.
+Os pacotes das próximas etapas (`security/`, `memory/`, `processes/`) são
+acrescentados quando cada etapa começa.
 
 As dependências seguem uma direção: a interface chama serviços, e serviços
 operam sobre o domínio. O domínio não importa a CLI, e a CLI não contém
@@ -396,6 +497,13 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
   didáticas, não a execuções longas.
 - As mensagens internas do `argparse` foram traduzidas apenas nos casos
   mais comuns; mensagens raras podem aparecer em inglês.
+- Entrada/Saída:
+  - há um único HDD; SSD e RAID ainda não existem;
+  - o atendimento mede apenas o deslocamento da cabeça, em trilhas: não há
+    tempo de busca, rotação ou transferência, e o relógio lógico não avança
+    ao atender a fila (o tempo de E/S entra com os processos, na etapa 5);
+  - número de trilhas, posição inicial e algoritmo padrão vêm da
+    configuração (`IOConfig`) e não têm opção de linha de comando;
 - Sistema de arquivos:
   - estratégias implementadas: indexada, com índice de nível único (sem
     blocos de indireção), e contígua (first-fit); a encadeada não existe;
