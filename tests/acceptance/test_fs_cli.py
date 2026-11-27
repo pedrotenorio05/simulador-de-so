@@ -88,10 +88,11 @@ def test_cannot_remove_the_working_directory() -> None:
 def test_read_file_distinguishes_synthetic_and_stored_content() -> None:
     _, synthetic = run("create /s 2KiB", "read_file /s")
     assert "tamanho lógico: 2 KiB (2048 B)\nconteúdo: sintético" in synthetic
-    assert "só o tamanho lógico é simulado" in synthetic
+    assert "os blocos estão alocados, mas sem bytes reais" in synthetic
 
     _, stored = run("create /t 0", "write_file /t 'linha 1'", "read_file /t")
-    assert "conteúdo: armazenado\n---\nlinha 1" in stored
+    assert "conteúdo: armazenado" in stored
+    assert stored.rstrip().endswith("---\nlinha 1")
 
 
 def test_empty_stored_file() -> None:
@@ -100,7 +101,7 @@ def test_empty_stored_file() -> None:
     assert "(arquivo vazio)" in output
 
 
-def test_fs_status_summarizes_the_tree() -> None:
+def test_fs_status_summarizes_tree_and_disk() -> None:
     _, output = run(
         "mkdir /d",
         "create /d/a 10KiB",
@@ -108,10 +109,22 @@ def test_fs_status_summarizes_the_tree() -> None:
         "write_file /d/b oi",
         "fs_status",
     )
-    assert "diretórios: 2 (incluindo /)" in output
-    assert "arquivos: 2 (1 sintético, 1 com conteúdo armazenado)" in output
-    assert "tamanho lógico total: 10 KiB (10242 B)" in output
-    assert "bytes armazenados em memória: 2 B" in output
+    assert "Sistema de arquivos simulado — alocação indexada" in output
+    assert "disco: 1024 blocos de 4 KiB = 4 MiB (4194304 B)" in output
+    assert (
+        "blocos: 1017 livres, 4 de dados, 2 de índice, 1 reservado a metadados"
+        in output
+    )
+    assert (
+        "árvore: 2 diretórios (incluindo /), 2 arquivos (1 sintético, "
+        "1 com conteúdo armazenado)"
+    ) in output
+    assert "tamanho lógico dos arquivos: 10 KiB (10242 B)" in output
+    assert "capacidade alocada a dados: 16 KiB (16384 B)" in output
+    assert "fragmentação interna total: 6 KiB (6142 B)" in output
+    assert "fragmentação externa: não se aplica à alocação indexada" in output
+    assert "compactação: não necessária" in output
+    assert "mapa de blocos" not in output  # só com --details
 
 
 def test_help_lists_filesystem_commands() -> None:

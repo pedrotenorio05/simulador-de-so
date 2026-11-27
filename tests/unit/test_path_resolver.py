@@ -18,7 +18,7 @@ from simulador_so.domain.errors import (
     NotDirectory,
     NotFound,
 )
-from simulador_so.filesystem.models import Directory, File, NodeMetadata
+from simulador_so.filesystem.models import ContentMode, Directory, File, NodeMetadata
 from simulador_so.filesystem.path_resolver import (
     MAX_NAME_BYTES,
     MAX_PATH_BYTES,
@@ -42,7 +42,7 @@ class Tree:
             self.a,
             NodeMetadata(0, 0),
             size=3,
-            content=b"abc",
+            content_mode=ContentMode.SYNTHETIC,
         )
         self.a._attach(self.file)
         self.resolver = PathResolver(self.root)

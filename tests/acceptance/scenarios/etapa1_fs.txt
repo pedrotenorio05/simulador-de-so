@@ -2,8 +2,8 @@
 # Executar com:
 #   python -m simulador_so --script tests/acceptance/scenarios/etapa1_fs.txt
 #
-# Cobre os testes de aceitação 1 a 3 da etapa. Alocação em blocos e
-# fragmentação (itens 4 a 8) entram com o disco simulado.
+# Cobre os testes de aceitação 1 a 3 da etapa. Alocação em blocos,
+# fragmentação e espaço em disco estão em etapa1_alocacao.txt.
 
 # 1. Criar /sistema/logs/app.log e verificar a árvore
 mkdir /sistema

@@ -1,0 +1,31 @@
+# Etapa 1 — Sistema de arquivos: alocação indexada, fragmentação e espaço.
+# Executar com:
+#   python -m simulador_so --script tests/acceptance/scenarios/etapa1_alocacao.txt
+#
+# Cobre os testes de aceitação 4, 5, 6 e 8 da etapa. O cenário formata um
+# disco pequeno para começar de um estado conhecido.
+
+fs_format --block-size 4KiB --blocks 16
+
+# 4. Arquivo de 10 KiB com blocos de 4 KiB: 3 blocos de dados, 12 KiB
+#    alocados e 2 KiB de fragmentação interna; o índice é overhead à parte.
+create /app.log 10KiB
+stat /app.log
+
+# 8. Blocos livres dispersos continuam utilizáveis na alocação indexada.
+create /a 4KiB
+create /b 4KiB
+create /c 4KiB
+delete /a
+delete /c
+create /grande 16KiB
+fs_status --details
+
+# 5. Disco cheio: a alocação falha e nada é alterado.
+create /enche 8KiB
+! create /extra 4KiB
+fs_status
+
+# 6. Excluir libera todos os blocos do arquivo.
+delete /grande
+fs_status

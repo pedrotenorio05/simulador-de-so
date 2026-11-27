@@ -26,6 +26,10 @@ class Session:
     def cwd_path(self) -> str:
         return self._cwd.path
 
+    def reset(self) -> None:
+        """Volta o CWD para a raiz atual (usado após formatar o FS)."""
+        self._cwd = self._filesystem.root
+
     def change_directory(self, path: str) -> DirectoryInfo:
         """Muda o CWD; o alvo precisa existir e ser um diretório."""
         target = self._filesystem.resolve_directory(path, self._cwd)

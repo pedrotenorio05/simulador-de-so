@@ -8,7 +8,7 @@ de :class:`~simulador_so.filesystem.service.FileSystemService`. Os métodos
 prefixados com ``_`` existem apenas para o serviço.
 
 Cada nó tem um número de inode único e estável, usado como identificador
-do proprietário quando os blocos de disco forem alocados.
+do proprietário dos blocos de disco.
 
 Links simbólicos e físicos estão fora do escopo: cada nó tem exatamente um
 pai e um caminho.
@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
 from typing import ClassVar
+
+from simulador_so.filesystem.allocation import Extent
 
 
 class NodeKind(Enum):
@@ -133,9 +135,14 @@ class Directory(FileSystemNode):
 
 
 class File(FileSystemNode):
-    """Arquivo regular: folha da árvore com tamanho lógico e conteúdo opcional."""
+    """Arquivo regular: folha da árvore, equivalente a um inode.
 
-    __slots__ = ("content", "size")
+    Guarda o tamanho lógico, o modo do conteúdo e a referência de alocação
+    (:class:`Extent`). Os bytes não ficam aqui: ficam nos blocos do disco
+    simulado, que são a fonte única do conteúdo.
+    """
+
+    __slots__ = ("content_mode", "extent", "size")
 
     kind = NodeKind.FILE
 
@@ -147,14 +154,10 @@ class File(FileSystemNode):
         metadata: NodeMetadata,
         *,
         size: int,
-        content: bytes | None,
+        content_mode: ContentMode,
+        extent: Extent | None = None,
     ) -> None:
         super().__init__(inode, name, parent, metadata)
-        if content is not None and len(content) != size:
-            raise ValueError("o tamanho lógico deve coincidir com o conteúdo")
         self.size = size
-        self.content = content
-
-    @property
-    def content_mode(self) -> ContentMode:
-        return ContentMode.SYNTHETIC if self.content is None else ContentMode.STORED
+        self.content_mode = content_mode
+        self.extent = extent if extent is not None else Extent()

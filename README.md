@@ -15,7 +15,7 @@ gerenciamento de memória e processos/concorrência.
 | Etapa | Conteúdo | Situação |
 |---|---|---|
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
-| 1 — Sistema de arquivos | árvore, caminhos e operações ✅; alocação de blocos e fragmentação 🚧 | 🚧 em desenvolvimento |
+| 1 — Sistema de arquivos | árvore, caminhos, operações e alocação indexada ✅; alocação contígua e compactação 🚧 | 🚧 em desenvolvimento |
 | 2 — Entrada/Saída | requisições de disco, FCFS/SSTF/SCAN, HDD/SSD, RAID | ⏳ planejada |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | ⏳ planejada |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
@@ -48,6 +48,7 @@ python -m simulador_so                              # sessão interativa
 python -m simulador_so --script cenario.txt         # comandos de um arquivo
 python -m simulador_so -c sim_status -c help        # comandos avulsos, em uma sessão
 python -m simulador_so --seed 7 --script cenario.txt
+python -m simulador_so --block-size 1KiB --blocks 64  # geometria do disco simulado
 python -m simulador_so --help                       # opções e lista de comandos
 ```
 
@@ -73,15 +74,20 @@ Dentro da sessão, `help` lista os comandos agrupados por etapa e
 |---|---|
 | `mkdir [-p] <caminho>` | cria um diretório; `-p` cria os ancestrais ausentes e não falha se já existir |
 | `rmdir <caminho>` | remove um diretório **vazio** |
-| `create <caminho> <tamanho>` | cria um arquivo sintético com o tamanho lógico informado (ex.: `10KiB`) |
-| `write_file <caminho> <texto>` | substitui o conteúdo de um arquivo **existente** (texto em UTF-8) |
-| `read_file <caminho>` | mostra tamanho e conteúdo de um arquivo |
-| `delete <caminho>` | remove um arquivo (diretórios exigem `rmdir`) |
+| `create <caminho> <tamanho>` | cria um arquivo sintético com o tamanho lógico informado (ex.: `10KiB`) e aloca seus blocos |
+| `write_file <caminho> <texto>` | substitui o conteúdo de um arquivo **existente** (texto em UTF-8) e realoca seus blocos |
+| `read_file <caminho>` | lê o arquivo a partir dos blocos: tamanho, blocos, fragmentação e conteúdo |
+| `stat <caminho>` | metadados e blocos de um arquivo ou diretório, sem ler o conteúdo |
+| `delete <caminho>` | remove um arquivo e libera seus blocos (diretórios exigem `rmdir`) |
 | `tree [caminho]` | exibe a árvore em ordem alfabética, com tamanhos |
 | `cd [caminho]` / `pwd` | muda / mostra o diretório de trabalho (o prompt também o exibe) |
-| `fs_status` | resume diretórios, arquivos, tamanho lógico e bytes armazenados |
+| `fs_status [-d]` | ocupação do disco, fragmentação interna e externa e compactação; `-d` acrescenta o mapa de blocos, os proprietários e a alocação de cada arquivo |
+| `fs_format [--block-size T] [--blocks N] [--reserved R]` | recria o FS vazio com outra geometria de disco (**apaga tudo**) |
 
-Exemplo completo: [`tests/acceptance/scenarios/etapa1_fs.txt`](tests/acceptance/scenarios/etapa1_fs.txt).
+Exemplos completos:
+[`etapa1_fs.txt`](tests/acceptance/scenarios/etapa1_fs.txt) (árvore e caminhos) e
+[`etapa1_alocacao.txt`](tests/acceptance/scenarios/etapa1_alocacao.txt)
+(alocação, fragmentação e disco cheio).
 
 ```text
 simso:/> mkdir -p /sistema/logs
@@ -89,6 +95,11 @@ diretório criado: /sistema
 diretório criado: /sistema/logs
 simso:/> create /sistema/logs/app.log 10KiB
 arquivo criado: /sistema/logs/app.log — 10 KiB (10240 B), conteúdo sintético
+  blocos de dados: 2-4 (3 blocos)
+  bloco de índice: 1 (overhead de metadados, não conta como dado)
+  capacidade alocada a dados: 12 KiB (12288 B)
+  bytes válidos no último bloco: 2 KiB (2048 B) de 4 KiB
+  fragmentação interna: 2 KiB (2048 B) — 50% do último bloco, 16,7% do espaço alocado
 simso:/> tree
 /
 └── sistema/
@@ -128,23 +139,88 @@ causas:
 | `DirectoryNotEmpty` | `rmdir` em diretório com entradas |
 | `DirectoryBusy` | `rmdir` da raiz, do diretório de trabalho ou de um ancestral dele |
 | `InvalidPath` | caminho ou nome sintaticamente inválido |
+| `NoSpace` | não há blocos livres suficientes (a mensagem mostra a conta) |
+| `FileTooLarge` | o tamanho excede o que um bloco de índice consegue endereçar |
+| `AllocationConflict` | tentativa de dupla alocação ou dupla liberação de bloco |
+
+### Disco simulado
+
+O disco é uma sequência de blocos de tamanho fixo. Padrão: **1024 blocos de
+4 KiB (4 MiB)**, configurável com `--block-size` e `--blocks` ou, dentro da
+sessão, com `fs_format`. O tamanho de bloco é uma potência de 2 entre 512 B
+e 64 KiB.
+
+Cada bloco tem um papel:
+
+| Símbolo no mapa | Papel | Conteúdo |
+|---|---|---|
+| `M` | metadado | blocos reservados no início do disco (padrão: 1) para superbloco, inodes e diretórios, representados de forma abstrata |
+| `I` | índice | ponteiros de 4 bytes para os blocos de dados de um arquivo |
+| `D` | dado | conteúdo do arquivo |
+| `.` | livre | — |
+
+Diretórios não ocupam blocos de dados: suas entradas fazem parte dos
+metadados reservados.
+
+### Alocação indexada
+
+Cada arquivo não vazio tem um **bloco de índice**, que guarda, em ordem, um
+ponteiro para cada bloco de dados. Os ponteiros ficam gravados *dentro* do
+bloco de índice, e o inode guarda só o número desse bloco. Assim, o disco é a
+fonte única tanto do conteúdo quanto do mapeamento.
+
+- **Escolha de blocos:** sempre os livres de menor número (primeiro o
+  índice, depois os dados). A política é determinística.
+- **Gravação:** ao crescer, o arquivo mantém seus blocos e recebe novos; ao
+  encolher, libera os do final. Arquivo vazio não ocupa bloco algum.
+- **Tamanho máximo:** um bloco de índice tem `tamanho_bloco / 4` ponteiros,
+  então o maior arquivo tem `(tamanho_bloco / 4) × tamanho_bloco` bytes
+  (4 MiB com blocos de 4 KiB; 64 KiB com blocos de 512 B).
+- **Espaço:** antes de alterar qualquer bloco, a estratégia confere se há
+  blocos livres suficientes. Se não houver, a operação falha com `NoSpace` e
+  o disco fica intacto — numa gravação, o conteúdo antigo é preservado.
+
+A estratégia implementa a interface `AllocationStrategy`; outras estratégias
+(contígua, encadeada) podem ser acrescentadas sem mudar a API do FS.
+
+### Fragmentação
+
+- `blocos_de_dados = ceil(tamanho_lógico / tamanho_bloco)`
+- `fragmentação_interna = blocos_de_dados × tamanho_bloco − tamanho_lógico`
+
+Exemplo: 10 KiB com blocos de 4 KiB ocupam 3 blocos de dados (12 KiB). A
+fragmentação interna é de 2 KiB. Isso equivale a **50% do último bloco**, mas
+a 16,7% do espaço alocado — o relatório mostra as duas proporções.
+
+O bloco de índice **não** entra na capacidade de dados do arquivo; ele é
+contado à parte, como overhead de metadados.
+
+**Fragmentação externa não se aplica à alocação indexada.** Os blocos de um
+arquivo não precisam ser contíguos, então blocos livres dispersos continuam
+utilizáveis. Por isso o relatório não inventa um valor e não recomenda
+compactação.
 
 ### Conteúdo dos arquivos
 
-Um arquivo tem **tamanho lógico** e pode estar em um de dois modos, exibidos
-por `read_file`:
+O conteúdo fica nos blocos de dados do disco simulado. Um arquivo pode estar
+em um de dois modos, exibidos por `read_file` e `stat`:
 
-- **sintético** — criado com `create`: só o tamanho lógico é simulado, não
-  há bytes em memória. Serve para demonstrar alocação com arquivos grandes;
-- **armazenado** — após `write_file`: os bytes existem em memória e o
+- **sintético** — criado com `create`: os blocos são alocados e cada um
+  registra quantos bytes são válidos, mas não há bytes reais. Serve para
+  demonstrar alocação com arquivos grandes;
+- **armazenado** — após `write_file`: os bytes são gravados nos blocos e o
   tamanho lógico passa a ser o tamanho do conteúdo.
 
 ### Garantias
 
-- Toda operação resolve e valida o caminho, os nomes e o estado **antes** de
-  alterar a árvore; uma falha não deixa nada parcialmente criado ou removido.
+- Toda operação resolve e valida o caminho, os nomes, o estado e o espaço em
+  disco **antes** de alterar a árvore ou qualquer bloco; uma falha não deixa
+  nada parcialmente criado, removido ou alocado.
+- O disco recusa dupla alocação e dupla liberação de blocos.
+- Excluir um arquivo libera todos os seus blocos, inclusive o de índice, e
+  apaga o conteúdo deles.
 - Cada criação, gravação, leitura e remoção publica um evento `fs/...` com o
-  relógio lógico; `sim_status` mostra a contagem.
+  relógio lógico e os blocos envolvidos; `sim_status` mostra a contagem.
 - Cada nó recebe um número de inode único, nunca reaproveitado.
 
 ### Formato de script
@@ -202,15 +278,18 @@ src/simulador_so/
 │   ├── clock.py          # relógio lógico (SimulationClock)
 │   └── events.py         # eventos de domínio e barramento (EventBus)
 ├── filesystem/           # etapa 1
-│   ├── models.py         # Directory, File e metadados
+│   ├── models.py         # Directory, File (inode) e metadados
 │   ├── path_resolver.py  # validação de nomes e resolução de caminhos
-│   ├── service.py        # FileSystemService: único ponto que altera a árvore
-│   └── diagnostics.py    # verificação das invariantes da árvore
+│   ├── block_device.py   # disco de blocos; recusa dupla alocação/liberação
+│   ├── allocation.py     # AllocationStrategy e alocação indexada
+│   ├── service.py        # FileSystemService: único ponto que altera árvore e disco
+│   └── diagnostics.py    # invariantes e relatório de ocupação do disco
 └── interfaces/cli/       # só tradução de texto e apresentação
     ├── commands.py       # tipos e registro de comandos
     ├── catalog.py        # reúne os comandos de todas as etapas
     ├── general_commands.py
     ├── fs_commands.py
+    ├── fs_renderer.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
@@ -245,9 +324,12 @@ A suíte é organizada em `tests/unit` (regras isoladas), `tests/integration`
 O sistema de arquivos também tem um **teste de propriedade**
 (`tests/unit/test_fs_properties.py`): sequências aleatórias de operações,
 com sementes fixas, são aplicadas ao serviço e a um modelo de referência
-independente. A cada passo o teste confere se ambos concordam sobre sucesso
-ou tipo de erro e sobre o conteúdo da árvore, se a árvore continua íntegra e
-se uma falha deixou o estado intacto.
+independente, que também conta os blocos livres de um disco pequeno (para
+que falta de espaço seja frequente). A cada passo o teste confere se ambos
+concordam sobre sucesso ou tipo de erro (inclusive `NoSpace`), sobre o
+conteúdo da árvore e sobre os blocos livres; se árvore e disco continuam
+íntegros (sem dupla alocação, sem bloco órfão, bytes válidos coerentes); e
+se uma falha deixou árvore e disco intactos.
 
 ## Limitações
 
@@ -261,8 +343,14 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
 - As mensagens internas do `argparse` foram traduzidas apenas nos casos
   mais comuns; mensagens raras podem aparecer em inglês.
 - Sistema de arquivos:
-  - arquivos ainda não ocupam blocos de disco simulado: há apenas a árvore
-    lógica e o tamanho lógico de cada arquivo;
+  - apenas a alocação indexada está implementada, com índice de nível único
+    (sem blocos de indireção); alocação contígua, encadeada e compactação
+    ainda não existem;
+  - os blocos reservados representam os metadados (superbloco, inodes,
+    diretórios) de forma abstrata: diretórios não consomem blocos e a
+    quantidade de arquivos não é limitada por uma tabela de inodes;
+  - o disco não tem tempo de acesso nem geometria física: trilhas,
+    escalonamento e latência pertencem à etapa de E/S;
   - não há links simbólicos ou físicos: cada nó tem um único pai;
   - não há renomear/mover, permissões nem proprietários (permissões chegam
     na etapa 3);

@@ -338,15 +338,12 @@ def test_stat_distinguishes_files_and_directories(
     assert directory.entries == 2
 
 
-def test_status_separates_logical_and_stored_bytes(
-    populated: FileSystemService,
-) -> None:
+def test_status_counts_tree_and_content_modes(populated: FileSystemService) -> None:
     status = populated.status()
     assert status.directories == 3
     assert status.files == 2
     assert (status.synthetic_files, status.stored_files) == (1, 1)
     assert status.logical_bytes == 10 * KIB + 10
-    assert status.stored_bytes == 10
 
 
 # --- metadados e eventos ----------------------------------------------------
@@ -381,12 +378,15 @@ def test_operations_publish_events_in_order(
         "fs/file_deleted",
         "fs/directory_removed",
     ]
-    written = events.history[2]
+    created, written = events.history[1], events.history[2]
     assert dict(written.data) == {
         "path": "/a/x",
-        "inode": written.data["inode"],
-        "previous_size": 4,
+        "inode": created.data["inode"],
         "size": 3,
+        "previous_size": 4,
+        "content_mode": "armazenado",
+        "data_blocks": created.data["data_blocks"],  # cabe no mesmo bloco
+        "overhead_blocks": created.data["overhead_blocks"],
     }
 
 

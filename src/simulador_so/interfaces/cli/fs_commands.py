@@ -7,8 +7,9 @@ diretório de trabalho da sessão e formatam o resultado. Nenhuma regra do FS
 
 import argparse
 
+from simulador_so.config import FileSystemConfig
 from simulador_so.domain.errors import InvalidArgument
-from simulador_so.domain.units import parse_size
+from simulador_so.domain.units import format_bytes, parse_size
 from simulador_so.interfaces.cli.commands import (
     Command,
     CommandContext,
@@ -16,23 +17,40 @@ from simulador_so.interfaces.cli.commands import (
     CommandRegistry,
     CommandResult,
 )
-from simulador_so.interfaces.cli.renderer import (
+from simulador_so.interfaces.cli.fs_renderer import (
+    render_created,
     render_file_contents,
     render_fs_status,
-    render_size,
+    render_stat,
     render_tree,
+    render_written,
 )
 
 
-def _size(text: str) -> int:
+def size_argument(text: str) -> int:
+    """Tipo ``argparse`` para tamanhos com unidade (``10KiB``, ``4096``)."""
     try:
         return parse_size(text)
     except InvalidArgument as error:
         raise argparse.ArgumentTypeError(error.message) from None
 
 
+def positive_int_argument(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"inteiro inválido: {text!r}") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("deve ser maior que zero")
+    return value
+
+
 def _path_argument(parser: argparse.ArgumentParser, help_text: str) -> None:
     parser.add_argument("caminho", help=help_text)
+
+
+def _block_size(context: CommandContext) -> int:
+    return context.simulator.filesystem.device.block_size
 
 
 # --- mkdir / rmdir ------------------------------------------------------------
@@ -71,7 +89,7 @@ def _configure_create(parser: argparse.ArgumentParser) -> None:
     _path_argument(parser, "arquivo a criar")
     parser.add_argument(
         "tamanho",
-        type=_size,
+        type=size_argument,
         help="tamanho lógico: inteiro com B, KiB, MiB ou GiB (ex.: 10KiB)",
     )
 
@@ -81,10 +99,7 @@ def _create(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     info = simulator.filesystem.create(
         args.caminho, args.tamanho, cwd=simulator.session.cwd
     )
-    return CommandResult.of(
-        f"arquivo criado: {info.path} — {render_size(info.size)}, "
-        f"conteúdo {info.content_mode.value}"
-    )
+    return CommandResult.of(*render_created(info, _block_size(context)))
 
 
 def _configure_write_file(parser: argparse.ArgumentParser) -> None:
@@ -99,22 +114,29 @@ def _write_file(context: CommandContext, args: argparse.Namespace) -> CommandRes
     info, previous_size = simulator.filesystem.write_file(
         args.caminho, args.texto.encode("utf-8"), cwd=simulator.session.cwd
     )
-    return CommandResult.of(
-        f"arquivo gravado: {info.path} — {render_size(info.size)} "
-        f"(antes: {render_size(previous_size)})"
-    )
+    return CommandResult.of(*render_written(info, previous_size, _block_size(context)))
 
 
 def _read_file(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     simulator = context.simulator
     info = simulator.filesystem.read_file(args.caminho, cwd=simulator.session.cwd)
-    return CommandResult.of(*render_file_contents(info))
+    return CommandResult.of(*render_file_contents(info, _block_size(context)))
+
+
+def _stat(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    info = simulator.filesystem.stat(args.caminho, cwd=simulator.session.cwd)
+    return CommandResult.of(*render_stat(info, _block_size(context)))
 
 
 def _delete(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     simulator = context.simulator
     info = simulator.filesystem.delete(args.caminho, cwd=simulator.session.cwd)
-    return CommandResult.of(f"arquivo removido: {info.path}")
+    freed = len(info.data_blocks) + len(info.overhead_blocks)
+    return CommandResult.of(
+        f"arquivo removido: {info.path} "
+        f"({freed} {'bloco liberado' if freed == 1 else 'blocos liberados'})"
+    )
 
 
 # --- navegação e relatórios ---------------------------------------------------
@@ -145,10 +167,64 @@ def _pwd(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     return CommandResult.of(context.simulator.session.cwd_path)
 
 
+def _configure_fs_status(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-d",
+        "--details",
+        action="store_true",
+        help="inclui o mapa de blocos, os proprietários e a alocação por arquivo",
+    )
+
+
 def _fs_status(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     simulator = context.simulator
+    filesystem = simulator.filesystem
     return CommandResult.of(
-        *render_fs_status(simulator.filesystem.status(), simulator.session.cwd_path)
+        *render_fs_status(
+            filesystem.disk_report(),
+            filesystem.status(),
+            simulator.session.cwd_path,
+            details=args.details,
+        )
+    )
+
+
+def _configure_fs_format(parser: argparse.ArgumentParser) -> None:
+    defaults = FileSystemConfig()
+    parser.add_argument(
+        "--block-size",
+        type=size_argument,
+        default=defaults.block_size,
+        help=f"tamanho do bloco (padrão: {format_bytes(defaults.block_size)})",
+    )
+    parser.add_argument(
+        "--blocks",
+        type=positive_int_argument,
+        default=defaults.total_blocks,
+        help=f"total de blocos do disco (padrão: {defaults.total_blocks})",
+    )
+    parser.add_argument(
+        "--reserved",
+        type=positive_int_argument,
+        default=defaults.reserved_blocks,
+        help=f"blocos reservados a metadados (padrão: {defaults.reserved_blocks})",
+    )
+
+
+def _fs_format(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    config = FileSystemConfig(
+        block_size=args.block_size,
+        total_blocks=args.blocks,
+        reserved_blocks=args.reserved,
+    )
+    context.simulator.format_filesystem(config)
+    return CommandResult.of(
+        f"sistema de arquivos formatado: {config.total_blocks} blocos de "
+        f"{format_bytes(config.block_size)} "
+        f"= {format_bytes(config.capacity_bytes, exact=True)}, "
+        f"{config.reserved_blocks} "
+        f"{'reservado' if config.reserved_blocks == 1 else 'reservados'} a metadados; "
+        "todo o conteúdo anterior foi apagado"
     )
 
 
@@ -166,7 +242,7 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "create",
             group,
-            "cria um arquivo sintético com o tamanho lógico informado",
+            "cria um arquivo sintético e aloca seus blocos",
             _create,
             _configure_create,
         ),
@@ -180,14 +256,21 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "read_file",
             group,
-            "mostra tamanho e conteúdo de um arquivo",
+            "lê um arquivo a partir dos seus blocos",
             _read_file,
             lambda p: _path_argument(p, "arquivo a ler"),
         ),
         Command(
+            "stat",
+            group,
+            "mostra metadados e blocos sem ler o conteúdo",
+            _stat,
+            lambda p: _path_argument(p, "arquivo ou diretório"),
+        ),
+        Command(
             "delete",
             group,
-            "remove um arquivo",
+            "remove um arquivo e libera seus blocos",
             _delete,
             lambda p: _path_argument(p, "arquivo a remover"),
         ),
@@ -203,8 +286,16 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "fs_status",
             group,
-            "resume diretórios, arquivos e tamanhos",
+            "ocupação do disco, fragmentação e (com -d) mapa de blocos",
             _fs_status,
+            _configure_fs_status,
+        ),
+        Command(
+            "fs_format",
+            group,
+            "recria o FS vazio com nova geometria de disco (apaga tudo)",
+            _fs_format,
+            _configure_fs_format,
         ),
     ]
     for command in commands:

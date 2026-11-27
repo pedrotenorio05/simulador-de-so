@@ -6,13 +6,18 @@ import sys
 from dataclasses import dataclass
 from typing import NoReturn
 
-from simulador_so.config import DEFAULT_SEED
+from simulador_so.config import DEFAULT_SEED, FileSystemConfig
+from simulador_so.domain.units import format_bytes
 from simulador_so.interfaces.cli.commands import (
     Command,
     CommandError,
     CommandRegistry,
     PortugueseHelpFormatter,
     translate_argparse_message,
+)
+from simulador_so.interfaces.cli.fs_commands import (
+    positive_int_argument,
+    size_argument,
 )
 from simulador_so.interfaces.cli.renderer import DISCLAIMER, render_command_overview
 
@@ -93,6 +98,22 @@ def build_program_parser(registry: CommandRegistry) -> argparse.ArgumentParser:
         type=_seed,
         default=DEFAULT_SEED,
         help=f"semente do gerador pseudoaleatório (padrão: {DEFAULT_SEED})",
+    )
+    defaults = FileSystemConfig()
+    parser.add_argument(
+        "--block-size",
+        type=size_argument,
+        default=defaults.block_size,
+        metavar="TAMANHO",
+        help=f"tamanho do bloco do disco simulado (padrão: "
+        f"{format_bytes(defaults.block_size)}; ex.: 512B, 1KiB)",
+    )
+    parser.add_argument(
+        "--blocks",
+        type=positive_int_argument,
+        default=defaults.total_blocks,
+        metavar="N",
+        help=f"total de blocos do disco simulado (padrão: {defaults.total_blocks})",
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument(

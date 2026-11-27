@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TextIO
 
 from simulador_so.app import Simulator, build_simulator
-from simulador_so.config import SimulatorConfig
+from simulador_so.config import FileSystemConfig, SimulatorConfig
 from simulador_so.domain.errors import SimulatorError
 from simulador_so.interfaces.cli.catalog import build_registry
 from simulador_so.interfaces.cli.commands import (
@@ -124,7 +124,17 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
     out = out if out is not None else sys.stdout
     registry = build_registry()
     args = build_program_parser(registry).parse_args(argv)
-    simulator = build_simulator(SimulatorConfig(seed=args.seed))
+    try:
+        config = SimulatorConfig(
+            seed=args.seed,
+            filesystem=FileSystemConfig(
+                block_size=args.block_size, total_blocks=args.blocks
+            ),
+        )
+    except SimulatorError as error:
+        print(f"simulador_so: {render_error(error)}", file=sys.stderr)
+        return EXIT_USAGE
+    simulator = build_simulator(config)
     shell = Shell(simulator, registry, out)
 
     if args.commands:

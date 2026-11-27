@@ -7,7 +7,11 @@ Snapshot = tuple[tuple[object, ...], ...]
 
 
 def snapshot(fs: FileSystemService) -> Snapshot:
-    """Estado observável completo da árvore, para comparar antes e depois."""
+    """Estado observável completo da árvore **e do disco**.
+
+    Usado para provar que uma operação que falha não altera nada: nem nós,
+    nem metadados, nem o estado, o dono ou o conteúdo de qualquer bloco.
+    """
     rows: list[tuple[object, ...]] = []
 
     def visit(node: FileSystemNode) -> None:
@@ -31,15 +35,27 @@ def snapshot(fs: FileSystemService) -> Snapshot:
                     "file",
                     node.inode,
                     node.size,
-                    node.content,
+                    node.content_mode,
+                    node.extent,
                     node.metadata.created_at,
                     node.metadata.modified_at,
                 )
             )
 
     visit(fs.root)
+    for block in fs.device.blocks():
+        rows.append(
+            (
+                "block",
+                block.index,
+                block.kind,
+                block.owner,
+                block.used_bytes,
+                block.data,
+            )
+        )
     return tuple(rows)
 
 
 def paths(fs: FileSystemService) -> list[str]:
-    return [str(row[0]) for row in snapshot(fs)]
+    return [str(row[0]) for row in snapshot(fs) if row[0] != "block"]
