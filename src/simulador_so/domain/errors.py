@@ -85,3 +85,22 @@ class DirectoryBusy(FileSystemError):
     """O diretório não pode ser removido: é a raiz ou está em uso pela sessão."""
 
     code = "diretorio_em_uso"
+
+
+class NoSpace(FileSystemError):
+    """Não há blocos livres suficientes no disco simulado."""
+
+    code = "sem_espaco"
+
+
+class FileTooLarge(FileSystemError):
+    """O tamanho pedido excede o máximo que a estratégia de alocação endereça."""
+
+    code = "arquivo_grande_demais"
+
+
+class AllocationConflict(FileSystemError):
+    """Tentativa de alocar um bloco ocupado ou liberar um bloco que não é do
+    proprietário (dupla alocação ou dupla liberação)."""
+
+    code = "conflito_de_alocacao"
