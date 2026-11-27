@@ -136,6 +136,35 @@ class IOConfig:
             raise ConfigurationError(f"algoritmo inválido: {self.algorithm!r}")
 
 
+MIN_PBKDF2_ITERATIONS = 1_000
+
+
+@dataclass(frozen=True, slots=True)
+class SecurityConfig:
+    """Parâmetros de autenticação.
+
+    - ``pbkdf2_iterations``: iterações do PBKDF2-HMAC-SHA256 (padrão 600 mil,
+      a recomendação da OWASP). Valores baixos só servem para testes rápidos.
+    - ``max_failed_logins``: falhas seguidas que bloqueiam a conta até um
+      administrador desbloqueá-la.
+    - ``min_password_length``: tamanho mínimo da senha, em caracteres.
+    """
+
+    pbkdf2_iterations: int = 600_000
+    max_failed_logins: int = 3
+    min_password_length: int = 8
+
+    def __post_init__(self) -> None:
+        with _configuration_errors():
+            require_positive_int(self.pbkdf2_iterations, "iterações do PBKDF2")
+            require_positive_int(self.max_failed_logins, "tentativas de login")
+            require_positive_int(self.min_password_length, "tamanho mínimo da senha")
+        if self.pbkdf2_iterations < MIN_PBKDF2_ITERATIONS:
+            raise ConfigurationError(
+                f"o PBKDF2 precisa de ao menos {MIN_PBKDF2_ITERATIONS} iterações"
+            )
+
+
 @dataclass(frozen=True, slots=True)
 class SimulatorConfig:
     """Parâmetros globais da simulação.
@@ -148,6 +177,7 @@ class SimulatorConfig:
     seed: int = DEFAULT_SEED
     filesystem: FileSystemConfig = field(default_factory=FileSystemConfig)
     io: IOConfig = field(default_factory=IOConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
 
     def __post_init__(self) -> None:
         with _configuration_errors():
@@ -156,3 +186,5 @@ class SimulatorConfig:
             raise ConfigurationError("configuração do sistema de arquivos inválida")
         if not isinstance(self.io, IOConfig):
             raise ConfigurationError("configuração de E/S inválida")
+        if not isinstance(self.security, SecurityConfig):
+            raise ConfigurationError("configuração de segurança inválida")

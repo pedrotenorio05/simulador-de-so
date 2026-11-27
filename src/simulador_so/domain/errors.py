@@ -135,3 +135,44 @@ class AllocationConflict(FileSystemError):
     proprietário (dupla alocação ou dupla liberação)."""
 
     code = "conflito_de_alocacao"
+
+
+# --- Segurança ---------------------------------------------------------------
+
+
+class SecurityError(SimulatorError):
+    """Base das falhas de segurança e proteção."""
+
+    code = "erro_seguranca"
+
+
+class AuthenticationFailed(SecurityError):
+    """Credenciais recusadas. A mensagem é sempre genérica: não revela se o
+    usuário existe, se a senha estava errada ou se a conta está bloqueada."""
+
+    code = "autenticacao_falhou"
+
+
+class AuthenticationRequired(SecurityError):
+    """A operação exige um usuário autenticado na sessão."""
+
+    code = "autenticacao_necessaria"
+
+
+class PermissionDenied(SecurityError):
+    """O usuário autenticado não tem permissão para a operação."""
+
+    code = "permissao_negada"
+
+
+class UnknownPrincipal(SecurityError):
+    """Usuário ou grupo inexistente (em operações administrativas)."""
+
+    code = "usuario_ou_grupo_inexistente"
+
+
+class DecryptionFailed(SecurityError):
+    """O conteúdo cifrado não passou na verificação de autenticidade: chave
+    incorreta ou dados adulterados."""
+
+    code = "falha_na_decifragem"
