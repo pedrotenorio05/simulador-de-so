@@ -1,0 +1,36 @@
+"""Hierarquia de exceções do simulador.
+
+Toda falha *prevista* de uma operação simulada (argumento inválido, recurso
+inexistente, falta de espaço etc.) é uma subclasse de :class:`SimulatorError`.
+A interface captura apenas essa família e a apresenta como mensagem de erro.
+Qualquer outra exceção indica defeito do próprio simulador e não deve ser
+mascarada.
+
+Cada subsistema define suas exceções específicas como subclasses destas.
+"""
+
+
+class SimulatorError(Exception):
+    """Base de todas as falhas previstas do simulador.
+
+    ``code`` é um identificador estável, útil em testes e relatórios;
+    ``message`` é o texto destinado ao usuário.
+    """
+
+    code: str = "erro"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class InvalidArgument(SimulatorError):
+    """Um argumento recebido não é válido para a operação."""
+
+    code = "argumento_invalido"
+
+
+class ConfigurationError(SimulatorError):
+    """A configuração do simulador é inconsistente ou inválida."""
+
+    code = "configuracao_invalida"

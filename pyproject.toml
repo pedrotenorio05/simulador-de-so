@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simulador-so"
+version = "0.1.0"
+description = "Simulador didático de conceitos de Sistemas Operacionais (em espaço de usuário, não é um kernel real)."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Pedro Henrique Tenório Costa" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+simulador-so = "simulador_so.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# Mensagens e docstrings são escritas em português; travessões e acentos são
+# intencionais e não devem ser tratados como caracteres ambíguos.
+ignore = ["RUF001", "RUF002", "RUF003"]

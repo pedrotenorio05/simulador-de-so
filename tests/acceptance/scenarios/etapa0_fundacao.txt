@@ -1,0 +1,11 @@
+# Cenário de fundação (M0): sessão mínima e tratamento de erros da CLI.
+# Executar com: python -m simulador_so --seed 42 --script tests/acceptance/scenarios/etapa0_fundacao.txt
+
+sim_status
+help sim_status
+
+# Linhas iniciadas por "!" devem falhar; a execução continua.
+! comando_inexistente
+! help sim_status argumento_extra
+
+exit
