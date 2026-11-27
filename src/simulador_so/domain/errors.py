@@ -93,6 +93,19 @@ class NoSpace(FileSystemError):
     code = "sem_espaco"
 
 
+class FragmentedSpace(NoSpace):
+    """Há blocos livres suficientes no total, mas nenhum trecho contíguo do
+    tamanho pedido: a condição de **fragmentação externa**."""
+
+    code = "espaco_fragmentado"
+
+
+class CompactionNotApplicable(FileSystemError):
+    """A estratégia de alocação em uso não se beneficia de compactação."""
+
+    code = "compactacao_nao_aplicavel"
+
+
 class FileTooLarge(FileSystemError):
     """O tamanho pedido excede o máximo que a estratégia de alocação endereça."""
 

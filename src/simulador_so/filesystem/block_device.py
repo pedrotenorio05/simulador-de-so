@@ -113,6 +113,20 @@ class BlockDevice:
             )
         return found
 
+    def free_runs(self) -> list[tuple[int, int]]:
+        """Trechos livres contíguos, como ``(início, comprimento)``, em ordem."""
+        runs: list[tuple[int, int]] = []
+        start: int | None = None
+        for block in self._blocks:
+            if block.kind is BlockKind.FREE:
+                start = block.index if start is None else start
+            elif start is not None:
+                runs.append((start, block.index - start))
+                start = None
+        if start is not None:
+            runs.append((start, len(self._blocks) - start))
+        return runs
+
     def read(self, index: int) -> bytes | None:
         return self._get(index).data
 
@@ -142,6 +156,25 @@ class BlockDevice:
                 f"bloco {index} pertence ao inode {block.owner}, não ao {owner}"
             )
         block.kind, block.owner, block.used_bytes, block.data = (
+            BlockKind.FREE,
+            None,
+            0,
+            None,
+        )
+
+    def _move(self, source: int, target: int) -> None:
+        """Move um bloco ocupado para um bloco livre, com dono e conteúdo.
+
+        O bloco de origem fica livre. Usado pela compactação.
+        """
+        origin, destination = self._get(source), self._get(target)
+        if origin.kind not in ALLOCATABLE_KINDS:
+            raise AllocationConflict(f"bloco {source} não está alocado a um arquivo")
+        if destination.kind is not BlockKind.FREE:
+            raise AllocationConflict(f"destino {target} da movimentação está ocupado")
+        destination.kind, destination.owner = origin.kind, origin.owner
+        destination.used_bytes, destination.data = origin.used_bytes, origin.data
+        origin.kind, origin.owner, origin.used_bytes, origin.data = (
             BlockKind.FREE,
             None,
             0,

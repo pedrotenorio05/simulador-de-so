@@ -8,6 +8,7 @@ própria seção de configuração.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from enum import Enum
 
 from simulador_so.domain.errors import ConfigurationError, InvalidArgument
 from simulador_so.domain.units import KIB, format_bytes
@@ -18,6 +19,25 @@ DEFAULT_SEED = 42
 MIN_BLOCK_SIZE = 512
 MAX_BLOCK_SIZE = 64 * KIB
 MAX_TOTAL_BLOCKS = 1 << 20
+
+
+class AllocationMethod(Enum):
+    """Estratégia de alocação de blocos do sistema de arquivos."""
+
+    INDEXED = "indexada"
+    CONTIGUOUS = "contígua"
+
+    @classmethod
+    def parse(cls, text: str) -> "AllocationMethod":
+        """Aceita o nome com ou sem acento: ``indexada``, ``contigua``."""
+        normalized = text.strip().lower().replace("í", "i")
+        for method in cls:
+            if method.value.replace("í", "i") == normalized:
+                return method
+        options = ", ".join(m.value.replace("í", "i") for m in cls)
+        raise ConfigurationError(
+            f"estratégia de alocação desconhecida: {text!r} (opções: {options})"
+        )
 
 
 @contextmanager
@@ -38,6 +58,7 @@ class FileSystemConfig:
     - ``reserved_blocks``: blocos iniciais reservados a metadados do FS
       (superbloco, tabela de inodes e diretórios, representados de forma
       abstrata). Pelo menos 1.
+    - ``allocation``: estratégia de alocação (indexada ou contígua).
 
     Sobram ao menos dois blocos alocáveis: o menor arquivo não vazio, na
     alocação indexada, ocupa um bloco de índice e um de dados.
@@ -46,12 +67,17 @@ class FileSystemConfig:
     block_size: int = 4 * KIB
     total_blocks: int = 1024
     reserved_blocks: int = 1
+    allocation: AllocationMethod = AllocationMethod.INDEXED
 
     def __post_init__(self) -> None:
         with _configuration_errors():
             require_int(self.block_size, "tamanho do bloco")
             require_int(self.total_blocks, "total de blocos")
             require_non_negative_int(self.reserved_blocks, "blocos reservados")
+        if not isinstance(self.allocation, AllocationMethod):
+            raise ConfigurationError(
+                f"estratégia de alocação inválida: {self.allocation!r}"
+            )
         size = self.block_size
         if not (MIN_BLOCK_SIZE <= size <= MAX_BLOCK_SIZE) or size & (size - 1):
             raise ConfigurationError(
