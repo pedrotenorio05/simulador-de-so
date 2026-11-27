@@ -18,6 +18,7 @@ from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.events import EventBus
 from simulador_so.filesystem.service import FileSystemService
 from simulador_so.io.service import BlockDeviceInfo, IOService
+from simulador_so.io.storage import StorageLab
 from simulador_so.session import Session
 
 
@@ -31,6 +32,7 @@ class Simulator:
     events: EventBus
     filesystem: FileSystemService
     io: IOService
+    storage: StorageLab
     session: Session
 
     def format_filesystem(self, config: FileSystemConfig) -> None:
@@ -69,5 +71,6 @@ def build_simulator(
         events=events,
         filesystem=filesystem,
         io=IOService(clock, events, config.io, block_device),
+        storage=StorageLab(events),
         session=Session(filesystem),
     )

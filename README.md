@@ -16,7 +16,7 @@ gerenciamento de memória e processos/concorrência.
 |---|---|---|
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
-| 2 — Entrada/Saída | requisições de disco e escalonamento FCFS/SSTF/SCAN/C-SCAN ✅; SSD e RAID 🚧 | 🚧 em desenvolvimento |
+| 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | ⏳ planejada |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
@@ -122,8 +122,19 @@ simso:/> tree
 | `io_compare [--head T] [--direction up\|down]` | compara FCFS, SSTF, SCAN e C-SCAN na fila atual, **sem** atendê-la |
 | `disk_status` | HDD, cabeça, mapeamento bloco → trilha, fila e total percorrido |
 | `io_clear` | descarta a fila sem atendê-la |
+| `raid_create {0,1,5} [--disks N] [--blocks B] [--block-size T]` | cria um arranjo RAID (padrão: 3 discos × 4 blocos de 16 B) |
+| `raid_write <bloco> <texto>` / `raid_read <bloco>` | grava/lê um bloco lógico e mostra as operações físicas em cada membro |
+| `raid_fail <disco>` / `raid_rebuild <disco>` | simula a falha de um membro / substitui e reconstrói o membro |
+| `raid_status [-d]` | estado do arranjo, discos e mapa de faixas; `-d` mostra o conteúdo das unidades |
+| `ssd_create [--blocks N] [--pages P] [--policy none\|leveling] ...` | cria um SSD simplificado |
+| `ssd_write <página...> [--data T] [--repeat N]` / `ssd_read <página>` | grava/lê páginas lógicas |
+| `ssd_workload [--hot K] [--rewrites N]` | carga de teste: dados frios gravados uma vez e K páginas quentes regravadas |
+| `ssd_status` | desgaste por bloco, coletas de lixo e amplificação de escrita |
 
-Exemplo completo: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt).
+Exemplos completos: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt)
+(escalonamento) e
+[`etapa2_armazenamento.txt`](tests/acceptance/scenarios/etapa2_armazenamento.txt)
+(RAID e SSD).
 
 ```text
 simso:/> io_submit read 98 183 37 122 14
@@ -370,6 +381,86 @@ Conferência com a fila clássica (cabeça em 53; 98, 183, 37, 122, 14, 124,
 trilhas (183 sem o retorno). Para a fila do guia (98, 183, 37, 122, 14),
 o SSTF percorre 53 → 37 → 14 → 98 → 122 → 183, **208 trilhas**.
 
+### RAID
+
+`raid_create` monta um arranjo de discos simulados, independente do sistema
+de arquivos (que continua sobre o disco de blocos). Cada membro é uma
+sequência de blocos físicos; a linha *r* de todos os membros forma a
+**faixa** (*stripe*) *r*. Os blocos são pequenos por padrão (16 B), para que
+o conteúdo e a paridade apareçam em `raid_status -d`.
+
+| Nível | Mapeamento do bloco lógico L | Capacidade | Tolera |
+|---|---|---|---|
+| RAID 0 | disco `L mod n`, faixa `L div n` | `n × blocos` | nenhuma falha |
+| RAID 1 | faixa `L` em **todos** os discos | `blocos` | todas menos uma |
+| RAID 5 | faixa `L div (n−1)`, posição `L mod (n−1)` entre os discos de dados | `(n−1) × blocos` | uma falha (exige ≥ 3 discos) |
+
+**Paridade distribuída (RAID 5).** A paridade da faixa *s* fica no disco
+`n − 1 − (s mod n)` e gira a cada faixa, para não concentrar as gravações
+de paridade num só disco (o gargalo do RAID 4). Os dados ocupam os outros
+discos em ordem crescente. Com 3 discos:
+
+```text
+faixa  disco 0   disco 1   disco 2
+0      D0        D1        P
+1      D2        P         D3
+2      P         D4        D5
+```
+
+A paridade é o **XOR byte a byte** dos dados da faixa. Com um membro
+perdido, qualquer unidade é o XOR das demais. Cada gravação ou leitura lista
+as operações físicas que gerou:
+
+- **gravação no RAID 5 (normal):** *read-modify-write* — lê dado e paridade
+  antigos e grava `paridade ⊕ dado_antigo ⊕ dado_novo`: 4 operações por
+  gravação lógica (a "penalidade de gravação pequena");
+- **gravação degradada:** se o disco do dado falhou, só a paridade é
+  regravada, calculada com os outros dados da faixa; se o disco da paridade
+  falhou, só o dado é gravado;
+- **leitura degradada:** XOR das unidades dos outros discos da faixa;
+- **RAID 1:** a gravação atualiza todas as cópias ativas; a leitura usa a
+  cópia ativa de menor número.
+
+**Falhas.** `raid_fail` faz o membro perder todo o conteúdo. O estado do
+arranjo passa a *degradado* enquanto a redundância cobre a perda e a
+**falho** quando não cobre — no RAID 0 com uma falha, no RAID 5 com duas, no
+RAID 1 quando todas as cópias se perdem. Num arranjo falho, toda leitura e
+gravação é recusada explicitamente com `DataUnavailable`.
+
+**Reconstrução.** `raid_rebuild` substitui o membro por um disco novo e o
+refaz faixa a faixa (cópia de um espelho no RAID 1, XOR no RAID 5). O RAID 0
+não pode ser reconstruído. Se outro membro falhar no meio da reconstrução, ela
+é interrompida com `DataUnavailable` (há um teste para esse caso).
+
+### SSD
+
+`ssd_create` monta um SSD simplificado, sem cabeça nem trilhas. A flash é
+dividida em **blocos de apagamento** com várias **páginas**:
+
+- só se grava página **livre**, em ordem dentro do bloco; uma nova versão vai
+  para outra página, e a antiga fica **inválida** (gravação fora do lugar);
+- apagar é por **bloco inteiro**, e cada apagamento conta como um ciclo de
+  vida do bloco — o desgaste é medido em apagamentos;
+- um bloco fica de folga: a capacidade lógica é `(blocos − 1) × páginas`.
+
+**Coleta de lixo.** Sem página livre, o bloco com mais páginas inválidas é
+apagado e suas páginas válidas são regravadas nele.
+
+**Políticas de desgaste** (`--policy`):
+
+- `none` (**sem nivelamento**): grava no primeiro bloco com página livre;
+- `leveling` (**com nivelamento**): *dinâmico* — grava no bloco livre menos
+  apagado; *estático* — na coleta, se a vítima tem mais de `--threshold`
+  apagamentos que o bloco menos apagado, os dois trocam de conteúdo: os
+  dados frios vão descansar no bloco gasto e o bloco pouco usado passa a
+  receber os dados quentes.
+
+Com a mesma carga (`ssd_workload`: 28 páginas frias e 3 quentes regravadas
+400 vezes), o bloco mais gasto cai de **57 para 18** apagamentos e a
+diferença entre o mais e o menos gasto, de 57 para 6. O preço é mais
+gravações internas: a amplificação de escrita (páginas gravadas na flash ÷
+páginas pedidas) sobe de 1,13 para 1,28.
+
 ### Formato de script
 
 Scripts e cenários de demonstração seguem as regras abaixo:
@@ -435,7 +526,10 @@ src/simulador_so/
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
 │   ├── scheduler.py      # FCFS, SSTF, SCAN e C-SCAN (funções puras)
-│   └── service.py        # IOService: fila, histórico e assinatura dos eventos do FS
+│   ├── service.py        # IOService: fila, histórico e assinatura dos eventos do FS
+│   ├── raid.py           # RaidArray: RAID 0/1/5, paridade XOR, falha e reconstrução
+│   ├── ssd.py            # SSD: páginas, apagamento, coleta de lixo e wear leveling
+│   └── storage.py        # StorageLab: o arranjo RAID e o SSD da sessão
 └── interfaces/cli/       # só tradução de texto e apresentação
     ├── commands.py       # tipos e registro de comandos
     ├── catalog.py        # reúne os comandos de todas as etapas
@@ -444,6 +538,8 @@ src/simulador_so/
     ├── fs_renderer.py
     ├── io_commands.py
     ├── io_renderer.py
+    ├── storage_commands.py
+    ├── storage_renderer.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
@@ -498,7 +594,14 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
 - As mensagens internas do `argparse` foram traduzidas apenas nos casos
   mais comuns; mensagens raras podem aparecer em inglês.
 - Entrada/Saída:
-  - há um único HDD; SSD e RAID ainda não existem;
+  - o sistema de arquivos usa um único HDD; o RAID e o SSD são dispositivos
+    de laboratório, independentes do FS, criados por comando;
+  - RAID: não há cache, RAID 4/6/10 nem proteção contra queda no meio de
+    uma gravação (o *write hole*); um membro que falha perde todo o conteúdo
+    e só é reconstruído quando o usuário pede;
+  - SSD: não reproduz firmware real, FTL completo, coleta em segundo plano,
+    TRIM, ECC nem retirada de blocos gastos; o limite de ciclos só é usado
+    para relatar a vida útil consumida;
   - o atendimento mede apenas o deslocamento da cabeça, em trilhas: não há
     tempo de busca, rotação ou transferência, e o relógio lógico não avança
     ao atender a fila (o tempo de E/S entra com os processos, na etapa 5);
