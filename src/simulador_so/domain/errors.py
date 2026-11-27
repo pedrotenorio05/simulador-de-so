@@ -34,3 +34,54 @@ class ConfigurationError(SimulatorError):
     """A configuração do simulador é inconsistente ou inválida."""
 
     code = "configuracao_invalida"
+
+
+# --- Sistema de arquivos -----------------------------------------------------
+
+
+class FileSystemError(SimulatorError):
+    """Base das falhas do sistema de arquivos simulado."""
+
+    code = "erro_fs"
+
+
+class InvalidPath(FileSystemError):
+    """O caminho ou o nome é sintaticamente inválido."""
+
+    code = "caminho_invalido"
+
+
+class NotFound(FileSystemError):
+    """Um componente do caminho não existe."""
+
+    code = "nao_encontrado"
+
+
+class AlreadyExists(FileSystemError):
+    """Já existe uma entrada com esse nome no diretório."""
+
+    code = "ja_existe"
+
+
+class NotDirectory(FileSystemError):
+    """A operação exige um diretório, mas o caminho aponta para um arquivo."""
+
+    code = "nao_e_diretorio"
+
+
+class IsDirectory(FileSystemError):
+    """A operação exige um arquivo, mas o caminho aponta para um diretório."""
+
+    code = "e_diretorio"
+
+
+class DirectoryNotEmpty(FileSystemError):
+    """O diretório ainda contém entradas."""
+
+    code = "diretorio_nao_vazio"
+
+
+class DirectoryBusy(FileSystemError):
+    """O diretório não pode ser removido: é a raiz ou está em uso pela sessão."""
+
+    code = "diretorio_em_uso"
