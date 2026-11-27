@@ -1,0 +1,48 @@
+# Etapa 1 — Sistema de arquivos: árvore, caminhos e operações.
+# Executar com:
+#   python -m simulador_so --script tests/acceptance/scenarios/etapa1_fs.txt
+#
+# Cobre os testes de aceitação 1 a 3 da etapa. Alocação em blocos e
+# fragmentação (itens 4 a 8) entram com o disco simulado.
+
+# 1. Criar /sistema/logs/app.log e verificar a árvore
+mkdir /sistema
+mkdir /sistema/logs
+create /sistema/logs/app.log 10KiB
+tree /
+
+# 2. Resolução de caminhos: absoluto, relativo, "..", "." e "/"
+cd /sistema
+pwd
+cd logs
+pwd
+cd ..
+pwd
+cd .
+pwd
+tree .
+cd /
+pwd
+
+# 3. Rejeições: pai inexistente e colisão de nomes
+! create /naoexiste/relatorio.txt 1KiB
+! mkdir /sistema
+! create /sistema/logs/app.log 1KiB
+! mkdir /sistema/logs/app.log
+
+# Conteúdo real substitui o arquivo sintético
+write_file /sistema/logs/app.log "sistema inicializado"
+read_file /sistema/logs/app.log
+
+# Remoção: arquivos com delete, diretórios vazios com rmdir
+! delete /sistema/logs
+! rmdir /sistema
+! rmdir /
+delete /sistema/logs/app.log
+rmdir /sistema/logs
+
+# mkdir -p cria ancestrais e não falha se o diretório já existir
+mkdir -p /home/pedro/documentos
+mkdir -p /home/pedro
+tree /
+fs_status

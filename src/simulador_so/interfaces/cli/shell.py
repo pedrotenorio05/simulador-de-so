@@ -37,7 +37,7 @@ EXIT_OK = 0
 EXIT_COMMAND_FAILED = 1
 EXIT_USAGE = 2
 
-PROMPT = "simso> "
+PROMPT_TEMPLATE = "simso:{cwd}> "
 EXPECT_FAILURE_PREFIX = "!"
 
 
@@ -51,6 +51,10 @@ class Shell:
         self._registry = registry
         self._out = out
 
+    def prompt(self) -> str:
+        """Prompt interativo, com o diretório de trabalho atual."""
+        return PROMPT_TEMPLATE.format(cwd=self._context.simulator.session.cwd_path)
+
     def execute(self, line: str) -> CommandResult:
         """Interpreta e executa uma linha; erros previstos são propagados."""
         parsed = parse_command_line(self._registry, line)
@@ -62,7 +66,7 @@ class Shell:
         self._emit(banner(), "Digite 'help' para ver os comandos e 'exit' para sair.")
         while True:
             try:
-                line = read_line(PROMPT)
+                line = read_line(self.prompt())
             except EOFError:
                 self._emit("")
                 return EXIT_OK

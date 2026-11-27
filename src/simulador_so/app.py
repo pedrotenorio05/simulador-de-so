@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from simulador_so.config import SimulatorConfig
 from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.events import EventBus
+from simulador_so.filesystem.service import FileSystemService
+from simulador_so.session import Session
 
 
 @dataclass(slots=True)
@@ -26,6 +28,8 @@ class Simulator:
     clock: SimulationClock
     rng: random.Random
     events: EventBus
+    filesystem: FileSystemService
+    session: Session
 
 
 def build_simulator(
@@ -36,10 +40,19 @@ def build_simulator(
 ) -> Simulator:
     """Monta um simulador com estado inicial conhecido.
 
-    Sem argumentos, usa a configuração padrão, relógio em 0 ms e um gerador
-    semeado com ``config.seed``.
+    Sem argumentos, usa a configuração padrão, relógio em 0 ms, um gerador
+    semeado com ``config.seed`` e um sistema de arquivos contendo só ``/``.
     """
     config = config if config is not None else SimulatorConfig()
     clock = clock if clock is not None else SimulationClock()
     rng = rng if rng is not None else random.Random(config.seed)
-    return Simulator(config=config, clock=clock, rng=rng, events=EventBus(clock))
+    events = EventBus(clock)
+    filesystem = FileSystemService(clock, events)
+    return Simulator(
+        config=config,
+        clock=clock,
+        rng=rng,
+        events=events,
+        filesystem=filesystem,
+        session=Session(filesystem),
+    )

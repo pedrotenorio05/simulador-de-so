@@ -1,0 +1,179 @@
+"""Teste de propriedade: o FS comparado a um modelo de referência mínimo.
+
+Sequências aleatórias (com semente fixa, logo reproduzíveis) de operações
+sobre caminhos absolutos são aplicadas ao serviço real e a um modelo
+independente, um dicionário ``caminho -> tipo/tamanho``. A cada passo:
+
+- serviço e modelo concordam sobre sucesso ou o **tipo** exato de erro;
+- o conteúdo da árvore é o mesmo do modelo;
+- a árvore continua íntegra (inodes únicos, vínculos pai-filho corretos);
+- uma operação que falha não altera nada.
+"""
+
+import random
+from dataclasses import dataclass
+
+import pytest
+
+from fs_helpers import snapshot
+from simulador_so.domain.clock import SimulationClock
+from simulador_so.domain.errors import (
+    AlreadyExists,
+    DirectoryBusy,
+    DirectoryNotEmpty,
+    IsDirectory,
+    NotDirectory,
+    NotFound,
+    SimulatorError,
+)
+from simulador_so.domain.events import EventBus
+from simulador_so.filesystem.service import FileSystemService
+
+NAMES = ("a", "b", "c")
+OPERATIONS = ("mkdir", "mkdir_p", "create", "write", "read", "delete", "rmdir")
+
+
+@dataclass
+class Entry:
+    is_dir: bool
+    size: int = 0
+
+
+class ReferenceModel:
+    """Semântica esperada, escrita da forma mais direta possível."""
+
+    def __init__(self) -> None:
+        self.entries: dict[str, Entry] = {"/": Entry(is_dir=True)}
+
+    @staticmethod
+    def parent(path: str) -> str:
+        return path.rsplit("/", 1)[0] or "/"
+
+    @staticmethod
+    def prefixes(path: str) -> list[str]:
+        parts = path.strip("/").split("/")
+        return ["/" + "/".join(parts[: i + 1]) for i in range(len(parts))]
+
+    def walk_error(self, path: str, *, include_last: bool) -> type[Exception] | None:
+        """Erro ao percorrer o caminho: o primeiro componente ausente ou o
+        primeiro arquivo usado como diretório."""
+        prefixes = self.prefixes(path) if path != "/" else []
+        checked = prefixes if include_last else prefixes[:-1]
+        for index, prefix in enumerate(checked):
+            entry = self.entries.get(prefix)
+            if entry is None:
+                return NotFound
+            is_last = include_last and index == len(checked) - 1
+            if not entry.is_dir and not is_last:
+                return NotDirectory
+        return None
+
+    def children(self, path: str) -> list[str]:
+        return [p for p in self.entries if p != path and self.parent(p) == path]
+
+    def apply(self, operation: str, path: str, size: int) -> type[Exception] | None:
+        if operation in ("mkdir", "create"):
+            if path == "/" or path in self.entries:
+                if error := self.walk_error(path, include_last=False):
+                    return error
+                return AlreadyExists
+            if error := self.walk_error(path, include_last=False):
+                return error
+            self.entries[path] = Entry(is_dir=operation == "mkdir", size=size)
+            return None
+        if operation == "mkdir_p":
+            for prefix in self.prefixes(path) if path != "/" else []:
+                entry = self.entries.get(prefix)
+                if entry is None:
+                    self.entries[prefix] = Entry(is_dir=True)
+                elif not entry.is_dir:
+                    return AlreadyExists if prefix == path else NotDirectory
+            return None
+        if error := self.walk_error(path, include_last=True):
+            return error
+        entry = self.entries[path]
+        if operation in ("write", "read", "delete"):
+            if entry.is_dir:
+                return IsDirectory
+            if operation == "write":
+                entry.size = size
+            elif operation == "delete":
+                del self.entries[path]
+            return None
+        assert operation == "rmdir"
+        if not entry.is_dir:
+            return NotDirectory
+        if path == "/":
+            return DirectoryBusy
+        if self.children(path):
+            return DirectoryNotEmpty
+        del self.entries[path]
+        return None
+
+    def view(self) -> dict[str, tuple[bool, int]]:
+        return {
+            p: (e.is_dir, 0 if e.is_dir else e.size) for p, e in self.entries.items()
+        }
+
+
+def real_view(fs: FileSystemService) -> dict[str, tuple[bool, int]]:
+    view: dict[str, tuple[bool, int]] = {}
+    for row in snapshot(fs):
+        path, kind = str(row[0]), row[1]
+        view[path] = (True, 0) if kind == "dir" else (False, int(row[3]))  # type: ignore[call-overload]
+    return view
+
+
+def run_operation(
+    fs: FileSystemService, operation: str, path: str, size: int
+) -> type[Exception] | None:
+    try:
+        if operation == "mkdir":
+            fs.mkdir(path)
+        elif operation == "mkdir_p":
+            fs.mkdir(path, parents=True)
+        elif operation == "create":
+            fs.create(path, size)
+        elif operation == "write":
+            fs.write_file(path, b"x" * size)
+        elif operation == "read":
+            fs.read_file(path)
+        elif operation == "delete":
+            fs.delete(path)
+        elif operation == "rmdir":
+            fs.rmdir(path)
+    except SimulatorError as error:
+        return type(error)
+    return None
+
+
+def random_path(rng: random.Random) -> str:
+    if rng.random() < 0.05:
+        return "/"
+    depth = rng.randint(1, 3)
+    return "/" + "/".join(rng.choice(NAMES) for _ in range(depth))
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_service_matches_reference_model(seed: int) -> None:
+    rng = random.Random(seed)
+    clock = SimulationClock()
+    fs = FileSystemService(clock, EventBus(clock))
+    model = ReferenceModel()
+
+    for step in range(300):
+        clock.advance(1)
+        operation = rng.choice(OPERATIONS)
+        path = random_path(rng)
+        size = rng.randint(0, 64)
+        before = snapshot(fs)
+
+        expected = model.apply(operation, path, size)
+        actual = run_operation(fs, operation, path, size)
+
+        context = f"semente {seed}, passo {step}: {operation} {path}"
+        assert actual is expected, context
+        if actual is not None:
+            assert snapshot(fs) == before, f"falha alterou o estado ({context})"
+        assert real_view(fs) == model.view(), context
+        assert fs.verify_integrity() == [], context

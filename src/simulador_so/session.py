@@ -1,0 +1,35 @@
+"""Sessão do usuário: estado de interação que não pertence ao sistema simulado.
+
+Por enquanto a sessão guarda apenas o diretório de trabalho (CWD), a partir
+do qual caminhos relativos são resolvidos. Na etapa de segurança ela passará
+a guardar também o usuário autenticado.
+
+O CWD é uma referência ao próprio nó do diretório, não um texto. Para que
+essa referência nunca aponte para um diretório removido, o FS impede remover
+o CWD ou um ancestral dele.
+"""
+
+from simulador_so.filesystem.models import Directory
+from simulador_so.filesystem.service import DirectoryInfo, FileSystemService
+
+
+class Session:
+    def __init__(self, filesystem: FileSystemService) -> None:
+        self._filesystem = filesystem
+        self._cwd = filesystem.root
+
+    @property
+    def cwd(self) -> Directory:
+        return self._cwd
+
+    @property
+    def cwd_path(self) -> str:
+        return self._cwd.path
+
+    def change_directory(self, path: str) -> DirectoryInfo:
+        """Muda o CWD; o alvo precisa existir e ser um diretório."""
+        target = self._filesystem.resolve_directory(path, self._cwd)
+        self._cwd = target
+        info = self._filesystem.stat(target.path)
+        assert isinstance(info, DirectoryInfo)
+        return info
