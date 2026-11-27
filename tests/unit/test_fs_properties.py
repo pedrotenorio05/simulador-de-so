@@ -8,24 +8,31 @@ A cada passo:
 
 - serviço e modelo concordam sobre sucesso ou o **tipo** exato de erro
   (inclusive ``NoSpace``);
+- na alocação contígua, ``FragmentedSpace`` (que depende da posição dos
+  arquivos, não modelada) só é aceito quando o modelo confirma que havia
+  espaço suficiente no total; a compactação não muda o conteúdo da árvore
+  e deixa o espaço livre num único trecho;
 - o conteúdo da árvore e a quantidade de blocos livres são os do modelo;
 - árvore e disco continuam íntegros (sem dupla alocação, sem bloco órfão,
   bytes válidos coerentes com o tamanho);
 - uma operação que falha não altera nada, nem no disco.
 """
 
+import copy
 import random
 from dataclasses import dataclass
 
 import pytest
 
 from fs_helpers import snapshot
-from simulador_so.config import FileSystemConfig
+from simulador_so.config import AllocationMethod, FileSystemConfig
 from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.errors import (
     AlreadyExists,
+    CompactionNotApplicable,
     DirectoryBusy,
     DirectoryNotEmpty,
+    FragmentedSpace,
     IsDirectory,
     NoSpace,
     NotDirectory,
@@ -43,13 +50,22 @@ RESERVED_BLOCKS = 1
 MAX_SIZE = 4 * BLOCK_SIZE
 
 
-def blocks_for(size: int) -> int:
-    """Blocos ocupados na alocação indexada: dados + 1 de índice se não vazio."""
+def blocks_for(size: int, method: AllocationMethod) -> int:
+    """Blocos ocupados: dados, mais 1 de índice na indexada se não vazio."""
     data = ceil_div(size, BLOCK_SIZE)
-    return data + (1 if data else 0)
+    return data + (1 if data and method is AllocationMethod.INDEXED else 0)
 
 
-OPERATIONS = ("mkdir", "mkdir_p", "create", "write", "read", "delete", "rmdir")
+OPERATIONS = (
+    "mkdir",
+    "mkdir_p",
+    "create",
+    "write",
+    "read",
+    "delete",
+    "rmdir",
+    "compact",
+)
 
 
 @dataclass
@@ -61,11 +77,16 @@ class Entry:
 class ReferenceModel:
     """Semântica esperada, escrita da forma mais direta possível."""
 
-    def __init__(self) -> None:
+    def __init__(self, method: AllocationMethod) -> None:
+        self.method = method
         self.entries: dict[str, Entry] = {"/": Entry(is_dir=True)}
 
     def free_blocks(self) -> int:
-        used = sum(blocks_for(e.size) for e in self.entries.values() if not e.is_dir)
+        used = sum(
+            blocks_for(e.size, self.method)
+            for e in self.entries.values()
+            if not e.is_dir
+        )
         return TOTAL_BLOCKS - RESERVED_BLOCKS - used
 
     @staticmethod
@@ -95,6 +116,10 @@ class ReferenceModel:
         return [p for p in self.entries if p != path and self.parent(p) == path]
 
     def apply(self, operation: str, path: str, size: int) -> type[Exception] | None:
+        if operation == "compact":
+            if self.method is AllocationMethod.INDEXED:
+                return CompactionNotApplicable
+            return None
         if operation in ("mkdir", "create"):
             if path == "/" or path in self.entries:
                 if error := self.walk_error(path, include_last=False):
@@ -102,7 +127,10 @@ class ReferenceModel:
                 return AlreadyExists
             if error := self.walk_error(path, include_last=False):
                 return error
-            if operation == "create" and blocks_for(size) > self.free_blocks():
+            if (
+                operation == "create"
+                and blocks_for(size, self.method) > self.free_blocks()
+            ):
                 return NoSpace
             self.entries[path] = Entry(is_dir=operation == "mkdir", size=size)
             return None
@@ -121,7 +149,9 @@ class ReferenceModel:
             if entry.is_dir:
                 return IsDirectory
             if operation == "write":
-                extra = blocks_for(size) - blocks_for(entry.size)
+                extra = blocks_for(size, self.method) - blocks_for(
+                    entry.size, self.method
+                )
                 if extra > self.free_blocks():
                     return NoSpace
                 entry.size = size
@@ -172,6 +202,8 @@ def run_operation(
             fs.delete(path)
         elif operation == "rmdir":
             fs.rmdir(path)
+        elif operation == "compact":
+            fs.compact()
     except SimulatorError as error:
         return type(error)
     return None
@@ -184,17 +216,19 @@ def random_path(rng: random.Random) -> str:
     return "/" + "/".join(rng.choice(NAMES) for _ in range(depth))
 
 
+@pytest.mark.parametrize("method", list(AllocationMethod), ids=lambda m: m.name)
 @pytest.mark.parametrize("seed", range(20))
-def test_service_matches_reference_model(seed: int) -> None:
+def test_service_matches_reference_model(seed: int, method: AllocationMethod) -> None:
     rng = random.Random(seed)
     clock = SimulationClock()
     config = FileSystemConfig(
         block_size=BLOCK_SIZE,
         total_blocks=TOTAL_BLOCKS,
         reserved_blocks=RESERVED_BLOCKS,
+        allocation=method,
     )
     fs = FileSystemService(clock, EventBus(clock), config)
-    model = ReferenceModel()
+    model = ReferenceModel(method)
 
     for step in range(300):
         clock.advance(1)
@@ -203,11 +237,20 @@ def test_service_matches_reference_model(seed: int) -> None:
         size = rng.randint(0, MAX_SIZE)
         before = snapshot(fs)
 
+        previous_model = copy.deepcopy(model)
         expected = model.apply(operation, path, size)
         actual = run_operation(fs, operation, path, size)
 
-        context = f"semente {seed}, passo {step}: {operation} {path}"
+        context = f"semente {seed}, {method.name}, passo {step}: {operation} {path}"
+        if actual is FragmentedSpace and expected is None:
+            # Falta de trecho contíguo: só na contígua e só se havia espaço total.
+            assert method is AllocationMethod.CONTIGUOUS, context
+            assert operation in ("create", "write"), context
+            model = previous_model
+            expected = FragmentedSpace
         assert actual is expected, context
+        if operation == "compact" and actual is None:
+            assert len(fs.device.free_runs()) <= 1, context
         if actual is not None:
             assert snapshot(fs) == before, f"falha alterou o estado ({context})"
         assert real_view(fs) == model.view(), context

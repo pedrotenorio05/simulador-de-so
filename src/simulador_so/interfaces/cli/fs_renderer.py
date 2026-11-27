@@ -7,9 +7,11 @@ relatório de disco produzidos pelo serviço do FS.
 from collections.abc import Iterable
 
 from simulador_so.domain.units import format_bytes
+from simulador_so.filesystem.allocation import ExternalFragmentation
 from simulador_so.filesystem.block_device import BlockKind
 from simulador_so.filesystem.diagnostics import DiskReport, FileAllocation
 from simulador_so.filesystem.service import (
+    CompactionResult,
     DirectoryInfo,
     FileInfo,
     FileSystemStatus,
@@ -231,6 +233,7 @@ def render_fs_status(
         f"({plural(report.metadata_blocks, 'reservado', 'reservados')} "
         f"+ {report.index_blocks} de índice)",
         f"fragmentação externa: {report.external_fragmentation.explanation}",
+        *_fragmentation_metrics(report.external_fragmentation),
         "compactação: "
         + ("necessária" if report.compaction.needed else "não necessária")
         + f" — {report.compaction.reason}",
@@ -241,6 +244,45 @@ def render_fs_status(
     if details:
         lines += ["", *render_block_map(report), "", *render_runs(report)]
         lines += ["", *render_file_table(report)]
+    return lines
+
+
+def _fragmentation_metrics(fragmentation: ExternalFragmentation) -> list[str]:
+    if not fragmentation.applicable or fragmentation.free_runs <= 1:
+        return []
+    share = percent(
+        fragmentation.free_blocks - fragmentation.largest_free_run,
+        fragmentation.free_blocks,
+    )
+    return [f"  espaço livre fora do maior trecho contíguo: {share}"]
+
+
+def _free_space_summary(fragmentation: ExternalFragmentation) -> str:
+    return (
+        f"{plural(fragmentation.free_blocks, 'bloco livre', 'blocos livres')} em "
+        f"{plural(fragmentation.free_runs, 'trecho', 'trechos')} "
+        f"(maior: {fragmentation.largest_free_run})"
+    )
+
+
+def render_compaction(result: CompactionResult) -> list[str]:
+    if not result.moved:
+        lines = ["disco já compactado: nenhum arquivo precisou ser movido"]
+    else:
+        lines = [
+            f"compactação concluída: "
+            f"{plural(len(result.moved), 'arquivo movido', 'arquivos movidos')}, "
+            f"{plural(result.blocks_moved, 'bloco copiado', 'blocos copiados')}"
+        ]
+        lines += [
+            f"  {m.path}: blocos {block_ranges(m.old_blocks)} → "
+            f"{block_ranges(m.new_blocks)}"
+            for m in result.moved
+        ]
+    lines += [
+        f"espaço livre antes: {_free_space_summary(result.before)}",
+        f"espaço livre depois: {_free_space_summary(result.after)}",
+    ]
     return lines
 
 

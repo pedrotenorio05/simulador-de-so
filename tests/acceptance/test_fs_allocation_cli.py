@@ -109,7 +109,8 @@ def test_fs_format_resets_tree_and_session() -> None:
     )
     assert code == EXIT_OK
     assert (
-        "sistema de arquivos formatado: 40 blocos de 512 B = 20 KiB (20480 B), "
+        "sistema de arquivos formatado com alocação indexada: "
+        "40 blocos de 512 B = 20 KiB (20480 B), "
         "2 reservados a metadados; todo o conteúdo anterior foi apagado"
     ) in output
     assert "\n/\n" in output  # pwd voltou à raiz

@@ -16,6 +16,7 @@ from simulador_so.interfaces.cli.commands import (
     translate_argparse_message,
 )
 from simulador_so.interfaces.cli.fs_commands import (
+    add_allocation_option,
     positive_int_argument,
     size_argument,
 )
@@ -115,6 +116,7 @@ def build_program_parser(registry: CommandRegistry) -> argparse.ArgumentParser:
         metavar="N",
         help=f"total de blocos do disco simulado (padrão: {defaults.total_blocks})",
     )
+    add_allocation_option(parser)
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--script",

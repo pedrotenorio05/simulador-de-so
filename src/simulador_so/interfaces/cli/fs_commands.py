@@ -7,8 +7,8 @@ diretório de trabalho da sessão e formatam o resultado. Nenhuma regra do FS
 
 import argparse
 
-from simulador_so.config import FileSystemConfig
-from simulador_so.domain.errors import InvalidArgument
+from simulador_so.config import AllocationMethod, FileSystemConfig
+from simulador_so.domain.errors import ConfigurationError, InvalidArgument
 from simulador_so.domain.units import format_bytes, parse_size
 from simulador_so.interfaces.cli.commands import (
     Command,
@@ -18,6 +18,7 @@ from simulador_so.interfaces.cli.commands import (
     CommandResult,
 )
 from simulador_so.interfaces.cli.fs_renderer import (
+    render_compaction,
     render_created,
     render_file_contents,
     render_fs_status,
@@ -33,6 +34,25 @@ def size_argument(text: str) -> int:
         return parse_size(text)
     except InvalidArgument as error:
         raise argparse.ArgumentTypeError(error.message) from None
+
+
+def allocation_argument(text: str) -> AllocationMethod:
+    """Tipo ``argparse`` para a estratégia: ``indexada`` ou ``contigua``."""
+    try:
+        return AllocationMethod.parse(text)
+    except ConfigurationError as error:
+        raise argparse.ArgumentTypeError(error.message) from None
+
+
+def add_allocation_option(parser: argparse.ArgumentParser) -> None:
+    default = FileSystemConfig().allocation
+    parser.add_argument(
+        "--allocation",
+        type=allocation_argument,
+        default=default,
+        metavar="ESTRATÉGIA",
+        help=f"indexada ou contigua (padrão: {default.value})",
+    )
 
 
 def positive_int_argument(text: str) -> int:
@@ -209,6 +229,7 @@ def _configure_fs_format(parser: argparse.ArgumentParser) -> None:
         default=defaults.reserved_blocks,
         help=f"blocos reservados a metadados (padrão: {defaults.reserved_blocks})",
     )
+    add_allocation_option(parser)
 
 
 def _fs_format(context: CommandContext, args: argparse.Namespace) -> CommandResult:
@@ -216,16 +237,23 @@ def _fs_format(context: CommandContext, args: argparse.Namespace) -> CommandResu
         block_size=args.block_size,
         total_blocks=args.blocks,
         reserved_blocks=args.reserved,
+        allocation=args.allocation,
     )
     context.simulator.format_filesystem(config)
     return CommandResult.of(
-        f"sistema de arquivos formatado: {config.total_blocks} blocos de "
+        f"sistema de arquivos formatado com alocação {config.allocation.value}: "
+        f"{config.total_blocks} blocos de "
         f"{format_bytes(config.block_size)} "
         f"= {format_bytes(config.capacity_bytes, exact=True)}, "
         f"{config.reserved_blocks} "
         f"{'reservado' if config.reserved_blocks == 1 else 'reservados'} a metadados; "
         "todo o conteúdo anterior foi apagado"
     )
+
+
+def _fs_compact(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    result = context.simulator.filesystem.compact()
+    return CommandResult.of(*render_compaction(result))
 
 
 def register(registry: CommandRegistry) -> None:
@@ -289,6 +317,12 @@ def register(registry: CommandRegistry) -> None:
             "ocupação do disco, fragmentação e (com -d) mapa de blocos",
             _fs_status,
             _configure_fs_status,
+        ),
+        Command(
+            "fs_compact",
+            group,
+            "compacta o disco na alocação contígua, unindo o espaço livre",
+            _fs_compact,
         ),
         Command(
             "fs_format",

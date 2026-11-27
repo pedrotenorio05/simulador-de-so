@@ -117,6 +117,10 @@ def find_allocation_inconsistencies(
             problems.append(f"{path}: alocação ilegível ({error})")
             continue
         expected = strategy.requirement(file.size)
+        if file.size == 0 and file.extent.anchor is not None:
+            problems.append(
+                f"{path}: arquivo vazio com bloco âncora {file.extent.anchor}"
+            )
         if len(data) != expected.data_blocks:
             problems.append(
                 f"{path}: {len(data)} blocos de dados, esperados {expected.data_blocks}"

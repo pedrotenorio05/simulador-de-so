@@ -1,0 +1,37 @@
+# Etapa 1 — Sistema de arquivos: alocação contígua, fragmentação externa e
+# compactação.
+# Executar com:
+#   python -m simulador_so --script tests/acceptance/scenarios/etapa1_contigua.txt
+#
+# Cobre o teste de aceitação 7 da etapa: criar lacunas, provar a condição de
+# fragmentação externa, compactar e verificar os novos endereços.
+
+fs_format --allocation contigua --block-size 4KiB --blocks 12
+
+# Cinco arquivos de 2 blocos ocupam os blocos 1 a 10.
+create /a 8KiB
+create /b 8KiB
+create /c 8KiB
+create /d 8KiB
+create /e 8KiB
+
+# Remover /b e /d abre lacunas: 5 blocos livres, em 3 trechos.
+delete /b
+delete /d
+fs_status --details
+
+# Fragmentação externa: há 5 blocos livres no total, mas um arquivo de
+# 3 blocos não cabe, porque o maior trecho contíguo tem só 2.
+! create /grande 12KiB
+
+# Compactar move /c e /e para o início e junta o espaço livre num trecho.
+fs_compact
+stat /c
+stat /e
+
+# O mesmo pedido agora cabe.
+create /grande 12KiB
+fs_status --details
+
+# Em disco já compactado, nada se move.
+fs_compact

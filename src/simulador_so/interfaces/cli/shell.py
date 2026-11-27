@@ -128,7 +128,9 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
         config = SimulatorConfig(
             seed=args.seed,
             filesystem=FileSystemConfig(
-                block_size=args.block_size, total_blocks=args.blocks
+                block_size=args.block_size,
+                total_blocks=args.blocks,
+                allocation=args.allocation,
             ),
         )
     except SimulatorError as error:

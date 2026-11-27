@@ -17,7 +17,6 @@ alteração e cada leitura publicam um evento ``fs/...`` com os blocos
 envolvidos — é por esses eventos que a etapa de E/S vai observar o FS.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from simulador_so.config import FileSystemConfig
@@ -33,10 +32,12 @@ from simulador_so.domain.errors import (
 from simulador_so.domain.events import EventBus
 from simulador_so.domain.validation import require_non_negative_int
 from simulador_so.filesystem.allocation import (
+    AllocatedFile,
     AllocationStrategy,
     Extent,
-    IndexedAllocation,
+    ExternalFragmentation,
     block_layout,
+    build_strategy,
 )
 from simulador_so.filesystem.block_device import BlockDevice
 from simulador_so.filesystem.diagnostics import (
@@ -45,6 +46,7 @@ from simulador_so.filesystem.diagnostics import (
     file_allocation,
     find_allocation_inconsistencies,
     find_tree_inconsistencies,
+    iter_files,
 )
 from simulador_so.filesystem.models import (
     ContentMode,
@@ -62,8 +64,6 @@ from simulador_so.filesystem.path_resolver import (
 )
 
 EVENT_SOURCE = "fs"
-
-StrategyFactory = Callable[[BlockDevice], AllocationStrategy]
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +112,33 @@ class TreeEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class MovedFile:
+    path: str
+    old_blocks: tuple[int, ...]
+    new_blocks: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionResult:
+    """Arquivos movidos e a fragmentação externa antes e depois."""
+
+    moved: tuple[MovedFile, ...]
+    before: ExternalFragmentation
+    after: ExternalFragmentation
+
+    @property
+    def blocks_moved(self) -> int:
+        return sum(
+            sum(
+                1
+                for old, new in zip(m.old_blocks, m.new_blocks, strict=True)
+                if old != new
+            )
+            for m in self.moved
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FileSystemStatus:
     directories: int
     files: int
@@ -128,18 +155,15 @@ class FileSystemService:
         clock: SimulationClock,
         events: EventBus,
         config: FileSystemConfig | None = None,
-        *,
-        strategy: StrategyFactory = IndexedAllocation,
     ) -> None:
         self._clock = clock
         self._events = events
-        self._strategy_factory = strategy
         self._reset(config if config is not None else FileSystemConfig())
 
     def _reset(self, config: FileSystemConfig) -> None:
         self._config = config
         self._device = BlockDevice(config)
-        self._allocator = self._strategy_factory(self._device)
+        self._allocator = build_strategy(config.allocation, self._device)
         self._next_inode = 1
         self._root = Directory(self._take_inode(), "", None, self._new_metadata())
         self._resolver = PathResolver(self._root)
@@ -155,7 +179,35 @@ class FileSystemService:
             block_size=config.block_size,
             total_blocks=config.total_blocks,
             reserved_blocks=config.reserved_blocks,
+            allocation=config.allocation.value,
         )
+
+    def compact(self) -> CompactionResult:
+        """Compacta o disco, se a estratégia em uso permitir.
+
+        Na alocação contígua, os arquivos são deslocados para o início do
+        disco e o inode de cada arquivo movido passa a apontar para o novo
+        primeiro bloco. Na indexada, lança ``CompactionNotApplicable``.
+        """
+        before = self._allocator.external_fragmentation()
+        files = {file.inode: file for file in iter_files(self._root)}
+        moves = self._allocator.compact(
+            [AllocatedFile(f.inode, f.extent, f.size) for f in files.values()]
+        )
+        moved: list[MovedFile] = []
+        for move in moves:
+            file = files[move.owner]
+            file.extent = move.new_extent
+            moved.append(MovedFile(file.path, move.old_blocks, move.new_blocks))
+        result = CompactionResult(
+            tuple(moved), before, self._allocator.external_fragmentation()
+        )
+        self._publish(
+            "compacted",
+            moves=tuple((m.path, m.old_blocks, m.new_blocks) for m in result.moved),
+            blocks_moved=result.blocks_moved,
+        )
+        return result
 
     # --- consultas ---------------------------------------------------------
 

@@ -15,7 +15,7 @@ gerenciamento de memória e processos/concorrência.
 | Etapa | Conteúdo | Situação |
 |---|---|---|
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
-| 1 — Sistema de arquivos | árvore, caminhos, operações e alocação indexada ✅; alocação contígua e compactação 🚧 | 🚧 em desenvolvimento |
+| 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, FCFS/SSTF/SCAN, HDD/SSD, RAID | ⏳ planejada |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | ⏳ planejada |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
@@ -49,6 +49,7 @@ python -m simulador_so --script cenario.txt         # comandos de um arquivo
 python -m simulador_so -c sim_status -c help        # comandos avulsos, em uma sessão
 python -m simulador_so --seed 7 --script cenario.txt
 python -m simulador_so --block-size 1KiB --blocks 64  # geometria do disco simulado
+python -m simulador_so --allocation contigua        # estratégia de alocação
 python -m simulador_so --help                       # opções e lista de comandos
 ```
 
@@ -82,12 +83,15 @@ Dentro da sessão, `help` lista os comandos agrupados por etapa e
 | `tree [caminho]` | exibe a árvore em ordem alfabética, com tamanhos |
 | `cd [caminho]` / `pwd` | muda / mostra o diretório de trabalho (o prompt também o exibe) |
 | `fs_status [-d]` | ocupação do disco, fragmentação interna e externa e compactação; `-d` acrescenta o mapa de blocos, os proprietários e a alocação de cada arquivo |
-| `fs_format [--block-size T] [--blocks N] [--reserved R]` | recria o FS vazio com outra geometria de disco (**apaga tudo**) |
+| `fs_compact` | compacta o disco (alocação contígua): move os arquivos para o início e junta o espaço livre |
+| `fs_format [--block-size T] [--blocks N] [--reserved R] [--allocation E]` | recria o FS vazio com outra geometria ou estratégia (**apaga tudo**) |
 
 Exemplos completos:
 [`etapa1_fs.txt`](tests/acceptance/scenarios/etapa1_fs.txt) (árvore e caminhos) e
 [`etapa1_alocacao.txt`](tests/acceptance/scenarios/etapa1_alocacao.txt)
-(alocação, fragmentação e disco cheio).
+(alocação indexada, fragmentação interna e disco cheio) e
+[`etapa1_contigua.txt`](tests/acceptance/scenarios/etapa1_contigua.txt)
+(alocação contígua, fragmentação externa e compactação).
 
 ```text
 simso:/> mkdir -p /sistema/logs
@@ -140,6 +144,8 @@ causas:
 | `DirectoryBusy` | `rmdir` da raiz, do diretório de trabalho ou de um ancestral dele |
 | `InvalidPath` | caminho ou nome sintaticamente inválido |
 | `NoSpace` | não há blocos livres suficientes (a mensagem mostra a conta) |
+| `FragmentedSpace` | tipo de `NoSpace`: há blocos livres no total, mas nenhum trecho contíguo do tamanho pedido (só na alocação contígua) |
+| `CompactionNotApplicable` | `fs_compact` com uma estratégia que não se beneficia de compactação |
 | `FileTooLarge` | o tamanho excede o que um bloco de índice consegue endereçar |
 | `AllocationConflict` | tentativa de dupla alocação ou dupla liberação de bloco |
 
@@ -180,8 +186,23 @@ fonte única tanto do conteúdo quanto do mapeamento.
   blocos livres suficientes. Se não houver, a operação falha com `NoSpace` e
   o disco fica intacto — numa gravação, o conteúdo antigo é preservado.
 
-A estratégia implementa a interface `AllocationStrategy`; outras estratégias
-(contígua, encadeada) podem ser acrescentadas sem mudar a API do FS.
+### Alocação contígua
+
+Escolhida com `--allocation contigua` ou `fs_format --allocation contigua`.
+Cada arquivo ocupa um trecho de blocos consecutivos; o inode guarda o
+primeiro bloco, e o tamanho lógico diz quantos seguem. Não há bloco de
+índice.
+
+- **Escolha de blocos (first-fit):** o primeiro trecho livre, a partir do
+  início do disco, que tenha blocos suficientes.
+- **Crescer:** se os blocos logo depois do arquivo estiverem livres, ele se
+  estende no lugar; senão é realocado para o primeiro trecho que caiba
+  (contando os próprios blocos como disponíveis), levando o conteúdo junto.
+- **Encolher:** libera os blocos do final; o primeiro bloco não muda.
+
+As duas estratégias implementam a interface `AllocationStrategy`, e o
+serviço do FS não depende de nenhuma delas em particular. A alocação
+encadeada não está implementada.
 
 ### Fragmentação
 
@@ -195,10 +216,42 @@ a 16,7% do espaço alocado — o relatório mostra as duas proporções.
 O bloco de índice **não** entra na capacidade de dados do arquivo; ele é
 contado à parte, como overhead de metadados.
 
-**Fragmentação externa não se aplica à alocação indexada.** Os blocos de um
-arquivo não precisam ser contíguos, então blocos livres dispersos continuam
-utilizáveis. Por isso o relatório não inventa um valor e não recomenda
-compactação.
+A fragmentação externa depende da estratégia:
+
+- **Alocação indexada: não se aplica.** Os blocos de um arquivo não
+  precisam ser contíguos, então blocos livres dispersos continuam
+  utilizáveis. O relatório não inventa um valor e não recomenda compactação.
+- **Alocação contígua: existe quando o espaço livre está dividido em vários
+  trechos.** Há fragmentação externa quando o total livre basta para um
+  pedido, mas nenhum trecho contíguo é grande o bastante — nesse caso a
+  criação ou gravação falha com `FragmentedSpace`. O relatório mostra os
+  blocos livres, em quantos trechos eles estão, o maior trecho e a fração do
+  espaço livre fora dele.
+
+### Compactação
+
+`fs_compact` existe para a alocação contígua. Os arquivos são deslocados
+para o início do disco, **na ordem em que já estão**, cada um logo depois
+do anterior. O inode de cada arquivo movido passa a apontar para o novo
+primeiro bloco, e o conteúdo vai junto. Ao final, todo o espaço livre fica
+num único trecho.
+
+- O plano de movimentação é calculado inteiro antes de mover o primeiro
+  bloco. Como cada destino fica antes da origem (ou nela), mover bloco a
+  bloco do início para o fim nunca sobrescreve um bloco ainda não movido.
+- `fs_status` indica se a compactação é **necessária**, com a justificativa:
+  na contígua, quando o espaço livre está em mais de um trecho; na indexada,
+  nunca.
+- Na indexada, `fs_compact` recusa com `CompactionNotApplicable`.
+
+```text
+simso:/> fs_compact
+compactação concluída: 2 arquivos movidos, 4 blocos copiados
+  /c: blocos 5-6 → 3-4
+  /e: blocos 9-10 → 5-6
+espaço livre antes: 5 blocos livres em 3 trechos (maior: 2)
+espaço livre depois: 5 blocos livres em 1 trecho (maior: 5)
+```
 
 ### Conteúdo dos arquivos
 
@@ -281,7 +334,7 @@ src/simulador_so/
 │   ├── models.py         # Directory, File (inode) e metadados
 │   ├── path_resolver.py  # validação de nomes e resolução de caminhos
 │   ├── block_device.py   # disco de blocos; recusa dupla alocação/liberação
-│   ├── allocation.py     # AllocationStrategy e alocação indexada
+│   ├── allocation.py     # AllocationStrategy, alocação indexada e contígua, compactação
 │   ├── service.py        # FileSystemService: único ponto que altera árvore e disco
 │   └── diagnostics.py    # invariantes e relatório de ocupação do disco
 └── interfaces/cli/       # só tradução de texto e apresentação
@@ -325,7 +378,8 @@ O sistema de arquivos também tem um **teste de propriedade**
 (`tests/unit/test_fs_properties.py`): sequências aleatórias de operações,
 com sementes fixas, são aplicadas ao serviço e a um modelo de referência
 independente, que também conta os blocos livres de um disco pequeno (para
-que falta de espaço seja frequente). A cada passo o teste confere se ambos
+que falta de espaço seja frequente). Ele roda nas duas estratégias; na
+contígua, inclui a compactação entre as operações sorteadas. A cada passo o teste confere se ambos
 concordam sobre sucesso ou tipo de erro (inclusive `NoSpace`), sobre o
 conteúdo da árvore e sobre os blocos livres; se árvore e disco continuam
 íntegros (sem dupla alocação, sem bloco órfão, bytes válidos coerentes); e
@@ -343,9 +397,12 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
 - As mensagens internas do `argparse` foram traduzidas apenas nos casos
   mais comuns; mensagens raras podem aparecer em inglês.
 - Sistema de arquivos:
-  - apenas a alocação indexada está implementada, com índice de nível único
-    (sem blocos de indireção); alocação contígua, encadeada e compactação
-    ainda não existem;
+  - estratégias implementadas: indexada, com índice de nível único (sem
+    blocos de indireção), e contígua (first-fit); a encadeada não existe;
+  - a compactação move os blocos em memória, sem tempo de E/S e sem
+    proteção contra queda de energia no meio da movimentação;
+  - a estratégia vale para o disco inteiro: trocar de estratégia exige
+    formatar;
   - os blocos reservados representam os metadados (superbloco, inodes,
     diretórios) de forma abstrata: diretórios não consomem blocos e a
     quantidade de arquivos não é limitada por uma tabela de inodes;
