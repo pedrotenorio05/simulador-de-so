@@ -182,6 +182,7 @@ class FitStrategy(Enum):
 
 
 MIN_PAGE_SIZE = 256
+DEFAULT_SWAP_SLOTS = 64
 MAX_RAM_SIZE = 64 * MIB
 
 
@@ -208,7 +209,7 @@ class MemoryConfig:
     page_size: int = 4 * KIB
     frames_start: int = 16 * KIB
     frame_count: int = 4
-    swap_slots: int = 64
+    swap_slots: int = DEFAULT_SWAP_SLOTS
     fit: FitStrategy = FitStrategy.FIRST_FIT
 
     def __post_init__(self) -> None:
@@ -267,6 +268,25 @@ class MemoryConfig:
         """Número da primeira moldura dinâmica (molduras são numeradas pela
         posição física: moldura ``n`` começa no endereço ``n × página``)."""
         return self.frames_start // self.page_size
+
+
+def paged_memory(
+    page_size: int, frame_count: int, swap_slots: int = DEFAULT_SWAP_SLOTS
+) -> MemoryConfig:
+    """Layout padrão com outra geometria de páginas.
+
+    Mantém a região reservada padrão e põe as molduras logo depois dela,
+    alinhadas à página; a RAM termina na última moldura.
+    """
+    base = MemoryConfig()
+    frames_start = -(-base.reserved_end // page_size) * page_size
+    return MemoryConfig(
+        ram_size=frames_start + frame_count * page_size,
+        page_size=page_size,
+        frames_start=frames_start,
+        frame_count=frame_count,
+        swap_slots=swap_slots,
+    )
 
 
 @dataclass(frozen=True, slots=True)

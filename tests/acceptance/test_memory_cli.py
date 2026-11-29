@@ -1,6 +1,7 @@
 """Etapa 4 pela CLI: região reservada."""
 
 import io
+from pathlib import Path
 
 from simulador_so.app import build_simulator
 from simulador_so.config import SimulatorConfig
@@ -96,3 +97,192 @@ def test_reserved_region_publishes_events() -> None:
         "memory/compacted",
     ]
     assert events[-1][1]["moves"] == ((2, 5 * 1024, 4 * 1024),)
+
+
+# --- paginação ---------------------------------------------------------------------
+
+
+def test_paging_through_the_cli() -> None:
+    code, text = run(
+        "mem_create 1 10KiB",
+        "!mem_translate 1 5000",
+        "mem_access 1 5000",
+        "mem_translate 1 5000",
+        "!mem_access 1 10240",
+        "mem_table 1",
+    )
+    assert code == EXIT_OK, text
+    assert "10 KiB (10240 B) → 3 páginas de 4 KiB (0 a 2)" in text
+    assert "fragmentação interna: 2 KiB (2048 B) sem uso na última página" in text
+    assert "page fault: a página 1 do processo 1 não está residente" in text
+    assert "página = 5000 // 4096 = 1; deslocamento = 5000 % 4096 = 904" in text
+    assert "endereço físico = 4 × 4096 + 904 = 17288 (0x04388)" in text
+    assert "violação de proteção: o endereço lógico 10240 está fora" in text
+    assert "       1        4  0  1           1     —       0" in text
+
+
+def test_reference_string_shows_pid_page_frame_and_result() -> None:
+    code, text = run("mem_create 1 20KiB", "mem_refs 1 0w 1 2 3 0 4 1w")
+    assert code == EXIT_OK, text
+    assert (
+        "[t=1] PID 1, página 0, escrita: PAGE FAULT → moldura 4; moldura livre" in text
+    )
+    assert "[t=5] PID 1, página 0, leitura: acerto na moldura 4" in text
+    assert (
+        "[t=6] PID 1, página 4, leitura: PAGE FAULT → moldura 5; vítima: PID 1, "
+        "página 1 (limpa e nunca gravada: descartada)" in text
+    )
+    assert "7 referências: acertos 1; page faults 6 (85,7%)" in text
+
+
+def test_swap_round_trip_and_frames_view() -> None:
+    code, text = run(
+        "mem_create 1 20KiB",
+        "mem_refs 1 0w 1 2 3 4 0",
+        "mem_frames",
+        "mem_stats",
+    )
+    assert code == EXIT_OK, text
+    assert "vítima: PID 1, página 0 (modificada: gravada no swap, slot 0)" in text
+    assert "carregada do swap, slot 0" in text
+    assert "slot 0: PID 1, página 0 (versão 1)" in text
+    assert "total: acessos 6; acertos 0; page faults 6 (100%); remoções 2; " in text
+    assert "PID 1: 20 KiB (20480 B) em 5 páginas de 4 KiB → 0 B sem uso" in text
+    assert "fragmentação externa: não se aplica às molduras" in text
+
+
+def test_swap_generates_io_requests() -> None:
+    """Memória → E/S (§9): page-out e page-in viram requisições de disco."""
+    code, text = run("mem_create 1 20KiB", "mem_refs 1 0w 1 2 3 4 0", "io_schedule")
+    assert code == EXIT_OK, text
+    assert (
+        "gravação na trilha 180 (memória: swap-out do processo 1, página 0, slot 0)"
+        in text
+    )
+    assert (
+        "leitura na trilha 180 (memória: swap-in do processo 1, página 0, slot 0)"
+        in text
+    )
+
+
+def test_second_chance_policy_and_program_options() -> None:
+    out = io.StringIO()
+    code = main(
+        [
+            "--page-size",
+            "1KiB",
+            "--frames",
+            "2",
+            "-c",
+            "mem_policy segunda-chance",
+            "-c",
+            "mem_create 7 3KiB",
+            "-c",
+            "mem_refs 7 0 1 2",
+            "-c",
+            "mem_status",
+        ],
+        out=out,
+    )
+    text = out.getvalue()
+    assert code == EXIT_OK, text
+    assert "3 KiB (3072 B) → 3 páginas de 1 KiB" in text
+    assert "região paginada (segunda-chance): 2 de 2 molduras ocupadas" in text
+    assert "molduras 16 a 17 (2 × 1 KiB)" in text
+
+
+def test_invalid_arguments_are_reported() -> None:
+    code, text = run(
+        "!mem_access 1 0",
+        "mem_create 1 4KiB",
+        "!mem_create 1 4KiB",
+        "!mem_access 1 -5",
+        "!mem_refs 1 x",
+        "!mem_policy fifo",
+        "mem_access 1 0x10",
+        "mem_access 1 1KiB",
+    )
+    assert code == EXIT_OK, text
+    assert "não tem espaço de endereçamento (use mem_create)" in text
+    assert "referência inválida: 'x'" in text
+    assert "deslocamento = 16 % 4096 = 16" in text
+    assert "deslocamento = 1024 % 4096 = 1024" in text
+
+
+def test_paging_publishes_events_seen_by_the_io_service() -> None:
+    simulator = build_simulator(SimulatorConfig())
+    paging = simulator.memory.paging
+    paging.create(1, 5 * 4096)
+    for page in range(5):
+        paging.access(1, page * 4096, write=True)
+    pending = simulator.io.pending
+    assert [(r.operation.value, r.track, r.size) for r in pending] == [
+        ("gravação", 180, 4096)
+    ]
+
+
+# --- cenário da etapa 4: os 9 itens de §7.6 ------------------------------------
+
+SCENARIO = Path(__file__).parent / "scenarios" / "etapa4_memoria.txt"
+
+
+def section(output: str, command: str, occurrence: int = 0) -> str:
+    after = output.split(f"> {command}\n")[occurrence + 1]
+    return after.split("\n> ", 1)[0]
+
+
+def test_memory_scenario_covers_the_acceptance_items() -> None:
+    out = io.StringIO()
+    assert main(["--script", str(SCENARIO)], out=out) == EXIT_OK, out.getvalue()
+    output = out.getvalue()
+    # 1. intervalo contíguo para o processo crítico
+    assert "escalonador (#1): 0x01000–0x017FF, 2 KiB (2048 B), fixo" in output
+    # 2. lacunas e maior intervalo livre
+    status = section(output, "mem_status", 1)
+    assert (
+        "livre: 6 KiB (6144 B) em 2 intervalos; maior intervalo livre: 5 KiB" in status
+    )
+    assert "o maior intervalo livre tem 5 KiB (5120 B)" in output
+    # 3. compactação sem mover o núcleo nem o fixo
+    compact = section(output, "mem_compact")
+    assert "log (#4): 0x02C00 → 0x01800" in compact
+    assert "núcleo (#0): 0x00000–0x00FFF" in compact
+    assert "escalonador (#1): 0x01000–0x017FF" in compact
+    # 4. três páginas e 2 KiB de fragmentação interna
+    assert "10 KiB (10240 B) → 3 páginas de 4 KiB" in output
+    assert "fragmentação interna: 2 KiB (2048 B)" in output
+    # 5. tradução
+    assert "endereço físico = 4 × 4096 + 904 = 17288" in section(
+        output, "mem_translate 1 5000"
+    )
+    # 6. page fault × violação de proteção
+    assert "page fault: a página 2 do processo 1 não está residente" in output
+    assert "violação de proteção: o endereço lógico 10240" in output
+    # 7. LRU
+    assert "vítima: PID 1, página 1 (limpa e nunca gravada" in section(
+        output, "mem_refs 2 1"
+    )
+    # 8. página modificada salva no swap antes de sair
+    refs = section(output, "mem_refs 1 1 2 0")
+    assert "vítima: PID 1, página 0 (modificada: gravada no swap, slot 0)" in refs
+    assert "carregada do swap, slot 0" in refs
+    # 9. tabelas coerentes com as molduras
+    frames = section(output, "mem_frames", 1)
+    table = section(output, "mem_table 1")
+    for page, frame in ((0, 7), (1, 5), (2, 6)):
+        assert f"{frame:>7}  PID 1, página {page}" in frames
+        assert f"  {page:>6}  {frame:>7}  " in table
+    assert "       0        —  0  0           4     1       1" in section(
+        output, "mem_table 2"
+    )
+    # Memória → E/S
+    assert "swap-out do processo 1, página 0, slot 0" in section(output, "io_schedule")
+
+
+def test_memory_scenario_is_reproducible() -> None:
+    outputs = []
+    for _ in range(2):
+        out = io.StringIO()
+        main(["--script", str(SCENARIO)], out=out)
+        outputs.append(out.getvalue())
+    assert outputs[0] == outputs[1]

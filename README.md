@@ -18,7 +18,7 @@ gerenciamento de memória e processos/concorrência.
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
-| 4 — Memória | região reservada, paginação, page fault, swap, LRU | 🔄 em andamento: modelo híbrido e região reservada prontos; paginação a seguir |
+| 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
 
 ## Requisitos
@@ -53,6 +53,7 @@ python -m simulador_so -c sim_status -c help        # comandos avulsos, em uma s
 python -m simulador_so --seed 7 --script cenario.txt
 python -m simulador_so --block-size 1KiB --blocks 64  # geometria do disco simulado
 python -m simulador_so --allocation contigua        # estratégia de alocação
+python -m simulador_so --page-size 1KiB --frames 3  # geometria da memória paginada
 python -m simulador_so --help                       # opções e lista de comandos
 ```
 
@@ -173,6 +174,19 @@ de aceitação da etapa).
 | `mem_release <nome>` | libera um segmento (o núcleo não pode ser liberado) |
 | `mem_compact` | compacta a região reservada, movendo só os segmentos realocáveis |
 | `mem_fit <first-fit\|best-fit>` | escolhe como a região reservada procura um intervalo livre |
+| `mem_create <pid> <tamanho>` | cria o espaço de endereçamento paginado de um processo (nenhuma página residente) |
+| `mem_destroy <pid>` | libera as molduras e os slots de swap do processo |
+| `mem_access <pid> <endereço> [--write]` | acessa um endereço lógico (`8200`, `0x2008` ou `8KiB`), tratando page faults |
+| `mem_refs <pid> <página>...` | acessa uma sequência de páginas; `2w` é escrita na página 2 |
+| `mem_translate <pid> <endereço>` | traduz sem acessar; falha com page fault se a página não estiver residente |
+| `mem_table <pid>` | tabela de páginas: moldura, bits M e R, último uso, slot de swap e versão |
+| `mem_frames` | molduras ocupadas e livres, e slots de swap em uso |
+| `mem_policy <lru\|segunda-chance>` | política de substituição dos próximos page faults |
+| `mem_stats` | acertos, page faults, remoções, page-outs e page-ins, por processo e no total, e fragmentação |
+
+Exemplo completo: [`etapa4_memoria.txt`](tests/acceptance/scenarios/etapa4_memoria.txt)
+(região reservada, tradução, page fault, LRU, swap e E/S; cobre os itens de
+aceitação da etapa).
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -384,6 +398,8 @@ ao bloco:
 | ler (`read_file`) | leitura do bloco de índice e de todos os blocos de dados |
 | compactar (`fs_compact`) | para cada bloco movido: leitura da origem e gravação do destino |
 | formatar (`fs_format`) | descarta a fila, que se referia ao disco antigo |
+| page-out da memória (etapa 4) | gravação do slot de swap, de tamanho igual à página |
+| page-in da memória (etapa 4) | leitura do slot de swap |
 
 `mkdir`, `rmdir`, `delete` e `stat` só alteram ou leem metadados e não geram
 E/S. Cada requisição registra número, operação, trilha, bloco, tamanho,
@@ -731,6 +747,93 @@ buraco antes de um segmento fixo. Os segmentos são identificados pelo
 número (`#id`), não pelo endereço: a compactação só muda a base, e cada
 movimento é listado e publicado no evento `memory/compacted`.
 
+### Paginação e tradução
+
+Cada processo comum recebe, com `mem_create`, um espaço de endereçamento
+lógico dividido em páginas do tamanho das molduras. Um processo de 10 KiB,
+com páginas de 4 KiB, ocupa 3 páginas e deixa 2 KiB sem uso na última: é a
+**fragmentação interna**. Nenhuma página é carregada na criação; cada uma
+entra na RAM no primeiro acesso (**paginação sob demanda**).
+
+```text
+página = endereço lógico // tamanho da página
+deslocamento = endereço lógico % tamanho da página
+endereço físico = número da moldura × tamanho da página + deslocamento
+```
+
+```text
+root@simso:/> mem_translate 1 5000
+processo 1, endereço lógico 5000 (0x01388):
+  página = 5000 // 4096 = 1; deslocamento = 5000 % 4096 = 904
+  página 1 → moldura 4
+  endereço físico = 4 × 4096 + 904 = 17288 (0x04388)
+```
+
+Dois erros diferentes:
+
+- endereço **fora do espaço** do processo: **violação de proteção**, e o
+  acesso não acontece;
+- endereço válido de página **não residente**: **page fault**. O
+  `mem_access` trata a falta e completa o acesso; o `mem_translate`, que não
+  acessa, apenas a informa.
+
+### Page fault, swap e substituição
+
+No page fault, o gerenciador segue os passos de §7.4:
+
+1. usa a moldura livre de menor número, se houver;
+2. senão, escolhe uma vítima pela política de substituição;
+3. se a vítima foi **modificada** (bit M), grava-a no swap. Uma vítima limpa
+   não é regravada: ou a cópia que ela já tem no swap continua valendo, ou
+   ela nunca teve conteúdo e é descartada;
+4. marca a vítima como ausente na tabela de páginas do dono;
+5. carrega a página pedida, do swap se ela já esteve lá, ou zerada no
+   primeiro acesso;
+6. atualiza a tabela e as estatísticas.
+
+O tratamento confirma, antes de mudar qualquer coisa, que há slot de swap
+para a vítima. Com o swap cheio, o acesso falha e nada muda.
+
+- **LRU** (padrão): a vítima é a página usada há mais tempo. O "tempo" é um
+  contador lógico (`t=` na saída) que avança a cada acesso, sem relógio real.
+  Como cada acesso recebe um valor único, não há empates; ainda assim a
+  escolha usa (último uso, número da moldura), determinística por
+  construção. A vítima pode ser de outro processo: a substituição é global.
+- **Segunda Chance** (`mem_policy segunda-chance`): um ponteiro percorre as
+  molduras em ordem. Uma página com o bit R ligado tem o bit desligado e é
+  poupada uma vez; a primeira com o bit desligado é a vítima.
+
+O swap é armazenamento secundário simulado, com um slot por página. Uma
+página guarda o seu slot mesmo depois de voltar para a RAM; se não for
+modificada, a próxima remoção não precisa regravá-la. O conteúdo não é
+simulado byte a byte: cada página tem uma **versão**, que sobe a cada escrita
+e viaja com ela pelo swap. Os testes usam essa versão para provar que
+nenhuma escrita se perde.
+
+Cada page-out e page-in vira uma **requisição de E/S** para a partição de
+swap, nas últimas trilhas do HDD (as trilhas 180 a 199, num disco de 200).
+`io_schedule` as atende junto com as do sistema de arquivos.
+
+### Fragmentação
+
+`mem_stats` relata a fragmentação separadamente:
+
+- **interna**, por processo e no total: bytes sem uso na última página de
+  cada espaço de endereçamento;
+- **externa**: não se aplica às molduras, que têm todas o mesmo tamanho; na
+  região reservada contígua, é a fração do espaço livre fora do maior
+  intervalo.
+
+### Invariantes verificados
+
+Os testes conferem, depois de cada operação de sequências aleatórias:
+
+- a região reservada não tem sobreposições, e livre + ocupado = capacidade;
+- cada moldura contém no máximo uma página;
+- as tabelas de páginas e o mapa de molduras concordam;
+- cada slot de swap pertence à página que o cita;
+- a versão de cada página é a da sua última escrita.
+
 ## Convenções
 
 - **Unidades binárias.** 1 KiB = 1024 bytes, 1 MiB = 1024 KiB. A entrada
@@ -785,12 +888,13 @@ src/simulador_so/
 │   └── service.py        # SecurityService: sessão, administração, auditoria
 ├── memory/               # etapa 4
 │   ├── reserved.py       # região reservada: first-fit/best-fit, liberação, compactação
-│   └── service.py        # MemoryService: layout da RAM e eventos memory/...
+│   ├── paging.py         # tabelas de páginas, tradução, page fault, swap, LRU e Segunda Chance
+│   └── service.py        # MemoryService: as duas regiões e eventos memory/...
 ├── io/                   # etapa 2
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
 │   ├── scheduler.py      # FCFS, SSTF, SCAN e C-SCAN (funções puras)
-│   ├── service.py        # IOService: fila, histórico e assinatura dos eventos do FS
+│   ├── service.py        # IOService: fila, histórico e assinatura dos eventos do FS e do swap
 │   ├── raid.py           # RaidArray: RAID 0/1/5, paridade XOR, falha e reconstrução
 │   ├── ssd.py            # SSD: páginas, apagamento, coleta de lixo e wear leveling
 │   └── storage.py        # StorageLab: o arranjo RAID e o SSD da sessão
@@ -917,6 +1021,13 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
     armazenado (não em blocos de índice nem de metadados).
 - Memória:
   - a região reservada trabalha com granularidade de byte, sem alinhamento;
+  - o conteúdo das páginas não é simulado byte a byte, só a sua versão;
+  - não há compartilhamento de páginas entre processos, proteção por página
+    (leitura/escrita/execução) nem TLB;
+  - a substituição é global; não há conjuntos de trabalho nem cotas por
+    processo;
+  - o swap compartilha as trilhas finais do HDD com o mapeamento dos blocos
+    do sistema de arquivos;
   - os comandos de memória não passam pelo controle de acesso da etapa 3:
     qualquer sessão, mesmo sem usuário autenticado, pode reservar e liberar
     segmentos.

@@ -1,0 +1,57 @@
+# Etapa 4 — Gerenciamento de memória (§7.6)
+#
+# RAM padrão de 32 KiB: região reservada de 16 KiB (com o núcleo fixo nos
+# primeiros 4 KiB) e quatro molduras de 4 KiB, numeradas de 4 a 7.
+
+mem_status
+
+# --- região reservada contígua (1, 2, 3) ------------------------------------
+# 1. processos críticos recebem intervalos contíguos
+mem_reserve escalonador 2KiB --fixed
+mem_reserve driver-disco 3KiB
+mem_reserve monitor 2KiB
+mem_reserve log 4KiB
+
+# 2. liberar cria lacunas; o relatório acha o maior intervalo livre
+mem_release driver-disco
+mem_release monitor
+mem_status
+!mem_reserve backup 6KiB
+
+# 3. a compactação junta o espaço livre sem mover o núcleo nem o fixo
+mem_compact
+mem_reserve backup 6KiB
+!mem_release núcleo
+
+# --- paginação (4, 5, 6) ----------------------------------------------------
+# 4. 10 KiB em páginas de 4 KiB: três páginas e 2 KiB sem uso
+mem_create 1 10KiB
+mem_create 2 8KiB
+
+# 5. tradução de uma página presente
+mem_access 1 5000
+mem_translate 1 5000
+
+# 6. página ausente: page fault; fora do espaço: violação de proteção
+!mem_translate 1 9000
+!mem_access 1 10240
+
+# --- substituição LRU e swap (7, 8, 9) ----------------------------------------
+mem_refs 1 0w 2
+mem_refs 2 0w
+mem_frames
+# 7. todas as molduras ocupadas: a vítima é a menos recentemente usada (a
+#    página 1 do processo 1, usada em t=1)
+mem_refs 2 1
+# 8. a página 0 do processo 1 foi modificada: vai para o swap antes de sair
+mem_refs 1 1 2 0
+mem_frames
+# 9. as tabelas continuam coerentes com o mapa de molduras
+mem_table 1
+mem_table 2
+
+# --- Memória → E/S: page-out e page-in viraram requisições de disco -------
+io_schedule
+
+# --- estatísticas e fragmentação ------------------------------------------
+mem_stats

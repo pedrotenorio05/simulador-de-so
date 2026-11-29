@@ -32,6 +32,22 @@ def track_of_block(block: int, total_blocks: int, tracks: int) -> int:
     return block * tracks // total_blocks
 
 
+SWAP_FRACTION = 10
+"""O swap ocupa a última décima parte das trilhas (pelo menos uma)."""
+
+
+def swap_track(slot: int, tracks: int) -> int:
+    """Trilha de um slot de swap: a partição de swap fica no fim do disco.
+
+    Os slots se distribuem, em ordem, pelas trilhas da partição, voltando ao
+    início dela quando há mais slots que trilhas.
+    """
+    require_positive_int(tracks, "número de trilhas")
+    require_non_negative_int(slot, "slot de swap")
+    swap_tracks = max(1, tracks // SWAP_FRACTION)
+    return tracks - swap_tracks + slot % swap_tracks
+
+
 class HardDisk:
     """Geometria do HDD e posição/sentido atuais da cabeça."""
 

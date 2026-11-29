@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from typing import NoReturn
 
-from simulador_so.config import DEFAULT_SEED, FileSystemConfig
+from simulador_so.config import DEFAULT_SEED, FileSystemConfig, MemoryConfig
 from simulador_so.domain.units import format_bytes
 from simulador_so.interfaces.cli.commands import (
     Command,
@@ -17,6 +17,7 @@ from simulador_so.interfaces.cli.commands import (
 )
 from simulador_so.interfaces.cli.fs_commands import (
     add_allocation_option,
+    non_negative_int_argument,
     positive_int_argument,
     size_argument,
 )
@@ -117,6 +118,29 @@ def build_program_parser(registry: CommandRegistry) -> argparse.ArgumentParser:
         help=f"total de blocos do disco simulado (padrão: {defaults.total_blocks})",
     )
     add_allocation_option(parser)
+    memory = MemoryConfig()
+    parser.add_argument(
+        "--page-size",
+        type=size_argument,
+        default=memory.page_size,
+        metavar="TAMANHO",
+        help="tamanho de página e de moldura (padrão: "
+        f"{format_bytes(memory.page_size)})",
+    )
+    parser.add_argument(
+        "--frames",
+        type=positive_int_argument,
+        default=memory.frame_count,
+        metavar="N",
+        help=f"molduras da região dinâmica (padrão: {memory.frame_count})",
+    )
+    parser.add_argument(
+        "--swap-slots",
+        type=non_negative_int_argument,
+        default=memory.swap_slots,
+        metavar="N",
+        help=f"slots de swap, uma página cada (padrão: {memory.swap_slots})",
+    )
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--script",

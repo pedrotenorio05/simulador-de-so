@@ -211,3 +211,29 @@ class FixedSegment(MemoryFault):
     """Operação não permitida sobre um segmento fixo (ex.: o núcleo)."""
 
     code = "segmento_fixo"
+
+
+class PageFault(MemoryFault):
+    """A página é válida, mas não está residente em nenhuma moldura.
+
+    Não é um erro do programa: o gerenciador trata a falta carregando a
+    página. Só aparece para quem pede uma tradução sem acesso (``translate``).
+    """
+
+    code = "page_fault"
+
+
+class InvalidAddress(MemoryFault):
+    """Endereço fora do espaço lógico do processo: violação de proteção."""
+
+    code = "endereco_invalido"
+
+
+class UnknownAddressSpace(MemoryFault):
+    code = "processo_sem_espaco_de_enderecamento"
+
+
+class SwapFull(MemoryFault):
+    """Não há slot de swap para salvar uma página modificada."""
+
+    code = "swap_cheio"

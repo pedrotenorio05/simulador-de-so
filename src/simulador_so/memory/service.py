@@ -1,13 +1,16 @@
 """Serviço de memória: ponto de entrada da CLI e, na etapa 5, dos processos.
 
-Por enquanto cuida da região reservada contígua. Cada alteração publica um
-evento ``memory/...`` no barramento.
+Reúne as duas regiões do modelo híbrido: a reservada contígua
+(:class:`ReservedRegion`) e a paginada (:class:`PagingManager`). Cada
+alteração publica um evento ``memory/...`` no barramento; o serviço de E/S
+assina ``page_out`` e ``page_in`` para gerar as requisições de swap.
 """
 
 from dataclasses import dataclass
 
 from simulador_so.config import FitStrategy, MemoryConfig
 from simulador_so.domain.events import EventBus
+from simulador_so.memory.paging import PagingManager
 from simulador_so.memory.reserved import Move, RegionReport, ReservedRegion, Segment
 
 EVENT_SOURCE = "memory"
@@ -34,6 +37,14 @@ class MemoryLayout:
         return self.ram_size - reserved - frames
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryFragmentation:
+    processes: tuple[tuple[int, int, int, int], ...]
+    """(PID, tamanho lógico, páginas, bytes sem uso na última página)."""
+    internal_total: int
+    reserved: RegionReport
+
+
 class MemoryService:
     def __init__(self, events: EventBus, config: MemoryConfig) -> None:
         self._events = events
@@ -41,6 +52,7 @@ class MemoryService:
         self._region = ReservedRegion(
             config.reserved_start, config.reserved_size, config.kernel_size, config.fit
         )
+        self._paging = PagingManager(config, publish=self._publish)
 
     @property
     def config(self) -> MemoryConfig:
@@ -49,6 +61,21 @@ class MemoryService:
     @property
     def region(self) -> ReservedRegion:
         return self._region
+
+    @property
+    def paging(self) -> PagingManager:
+        return self._paging
+
+    def fragmentation(self) -> MemoryFragmentation:
+        """Fragmentação interna por processo e global, e externa da reservada."""
+        spaces = tuple(self._paging.space(pid) for pid in self._paging.pids())
+        return MemoryFragmentation(
+            tuple(
+                (s.pid, s.size, s.page_count, s.internal_fragmentation) for s in spaces
+            ),
+            sum(s.internal_fragmentation for s in spaces),
+            self._region.report(),
+        )
 
     def layout(self) -> MemoryLayout:
         c = self._config

@@ -23,7 +23,14 @@ evento                 requisições
 ``fs/compacted``       para cada bloco movido: leitura da origem e
                        gravação do destino
 ``fs/formatted``       descarta a fila (os blocos pertenciam ao disco antigo)
+``memory/page_out``    gravação do slot de swap (página modificada removida)
+``memory/page_in``     leitura do slot de swap (página trazida de volta)
 =====================  =====================================================
+
+O swap é uma partição nas últimas trilhas do disco (ver
+:func:`simulador_so.io.disk.swap_track`). Como o mapeamento dos blocos do FS
+cobre o disco inteiro, as duas áreas compartilham essas trilhas: é uma
+simplificação, já que o interesse aqui é o movimento da cabeça.
 
 Remover arquivos ou diretórios só altera metadados e não gera E/S.
 """
@@ -36,7 +43,7 @@ from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.errors import InvalidArgument
 from simulador_so.domain.events import Event, EventBus
 from simulador_so.domain.validation import require_non_negative_int
-from simulador_so.io.disk import HardDisk, track_of_block
+from simulador_so.io.disk import HardDisk, swap_track, track_of_block
 from simulador_so.io.models import (
     Direction,
     DiskRequest,
@@ -157,6 +164,7 @@ class IOService:
         track: int | None = None,
         block: int | None = None,
         origin: str = "manual",
+        size: int | None = None,
     ) -> DiskRequest:
         """Enfileira uma requisição para uma trilha ou para um bloco do FS."""
         if (track is None) == (block is None):
@@ -172,7 +180,7 @@ class IOService:
             id=self._next_id,
             operation=operation,
             track=resolved,
-            size=device.block_size,
+            size=device.block_size if size is None else size,
             origin=origin,
             arrival_time=self._clock.now,
             block=block,
@@ -232,6 +240,9 @@ class IOService:
     # --- integração com o sistema de arquivos ----------------------------------
 
     def _on_event(self, event: Event) -> None:
+        if event.source == "memory":
+            self._on_memory_event(event)
+            return
         if event.source != "fs":
             return
         if event.kind == "formatted":
@@ -265,6 +276,25 @@ class IOService:
         for field_name in fields:
             for block in _blocks(event.data.get(field_name)):
                 self.submit(operation, block=block, origin=f"fs:{path} ({label})")
+
+    def _on_memory_event(self, event: Event) -> None:
+        swap = {
+            "page_out": (Operation.WRITE, "swap-out"),
+            "page_in": (Operation.READ, "swap-in"),
+        }
+        if event.kind not in swap:
+            return
+        operation, label = swap[event.kind]
+        slot, size = event.data.get("slot"), event.data.get("size")
+        if not isinstance(slot, int) or not isinstance(size, int):
+            return
+        pid, page = event.data.get("pid"), event.data.get("page")
+        self.submit(
+            operation,
+            track=swap_track(slot, self._disk.tracks),
+            origin=f"memória: {label} do processo {pid}, página {page}, slot {slot}",
+            size=size,
+        )
 
 
 def _blocks(value: object) -> Iterable[int]:
