@@ -1,0 +1,191 @@
+"""Comandos da etapa 5: processos e escalonamento."""
+
+import argparse
+
+from simulador_so.config import MAX_PRIORITY_LEVEL, MIN_PRIORITY_LEVEL
+from simulador_so.domain.errors import InvalidArgument
+from simulador_so.interfaces.cli.commands import (
+    Command,
+    CommandContext,
+    CommandGroup,
+    CommandRegistry,
+    CommandResult,
+)
+from simulador_so.interfaces.cli.fs_commands import (
+    non_negative_int_argument,
+    positive_int_argument,
+)
+from simulador_so.interfaces.cli.process_renderer import (
+    render_gantt,
+    render_metrics,
+    render_process,
+    render_queues,
+    render_table,
+    render_trace,
+)
+from simulador_so.processes.models import ProcessKind
+
+
+def kind_argument(text: str) -> ProcessKind:
+    try:
+        return ProcessKind.parse(text)
+    except InvalidArgument as error:
+        raise argparse.ArgumentTypeError(error.message) from None
+
+
+def switch_argument(text: str) -> bool:
+    value = text.strip().lower()
+    if value in {"sim", "on", "s", "ligada", "true"}:
+        return True
+    if value in {"nao", "não", "off", "n", "desligada", "false"}:
+        return False
+    raise argparse.ArgumentTypeError(f"use sim ou não (recebido: {text!r})")
+
+
+def _configure_create(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("nome")
+    parser.add_argument(
+        "--burst", type=positive_int_argument, required=True, help="CPU total, em ms"
+    )
+    parser.add_argument(
+        "--priority",
+        type=positive_int_argument,
+        default=3,
+        help=f"{MIN_PRIORITY_LEVEL} (mais alta) a {MAX_PRIORITY_LEVEL} (padrão: 3)",
+    )
+    parser.add_argument(
+        "--arrival",
+        type=non_negative_int_argument,
+        default=0,
+        help="chegada, em ms a partir de agora (padrão: 0)",
+    )
+    parser.add_argument(
+        "--kind",
+        type=kind_argument,
+        default=ProcessKind.NORMAL,
+        help="normal ou critical",
+    )
+
+
+def _proc_create(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    info = context.simulator.processes.create(
+        args.nome,
+        args.burst,
+        priority=args.priority,
+        kind=args.kind,
+        arrival=args.arrival,
+    )
+    return CommandResult.of(f"processo criado: {render_process(info)}")
+
+
+def _proc_list(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    manager = context.simulator.processes
+    return CommandResult.of(
+        *render_table(manager.processes(), manager.now),
+        *render_queues(manager.ready_queues(), manager.running),
+    )
+
+
+def _configure_run(parser: argparse.ArgumentParser) -> None:
+    limit = parser.add_mutually_exclusive_group()
+    limit.add_argument("--ticks", type=positive_int_argument, help="avança N ms")
+    limit.add_argument(
+        "--until", type=non_negative_int_argument, help="avança até o instante T"
+    )
+
+
+def _proc_run(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    manager = context.simulator.processes
+    start = manager.now
+    events = manager.run(ticks=args.ticks, until=args.until)
+    lines = render_trace(events)
+    lines.append(
+        f"simulação de {start} a {manager.now} ms"
+        + ("" if manager.active() else "; todos os processos concluídos")
+    )
+    return CommandResult.of(*lines)
+
+
+def _proc_step(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    manager = context.simulator.processes
+    start = manager.now
+    events = manager.step()
+    return CommandResult.of(
+        *render_trace(events),
+        f"tick {start}→{manager.now} ms",
+        *render_queues(manager.ready_queues(), manager.running),
+    )
+
+
+def _proc_timeline(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    manager = context.simulator.processes
+    return CommandResult.of(
+        *render_gantt(manager.processes(), manager.cpu_timeline, manager.now)
+    )
+
+
+def _proc_trace(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    events = context.simulator.processes.trace
+    return CommandResult.of(*(render_trace(events) or ["nenhum evento ainda"]))
+
+
+def _proc_metrics(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    return CommandResult.of(*render_metrics(context.simulator.processes.metrics()))
+
+
+def _configure_sched(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--quantum", type=positive_int_argument, help="em ms")
+    parser.add_argument(
+        "--preemption",
+        type=switch_argument,
+        help="preempção por prioridade: sim ou não",
+    )
+
+
+def _proc_sched(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    manager = context.simulator.processes
+    manager.configure(quantum=args.quantum, preemption=args.preemption)
+    return CommandResult.of(
+        f"escalonador: prioridade ({MIN_PRIORITY_LEVEL} = mais alta) + Round-Robin "
+        f"com quantum de {manager.quantum} ms; preempção por prioridade "
+        f"{'ligada' if manager.preemption else 'desligada'}"
+    )
+
+
+def register(registry: CommandRegistry) -> None:
+    group = CommandGroup.PROCESSES
+    for command in (
+        Command(
+            "proc_create", group, "cria um processo", _proc_create, _configure_create
+        ),
+        Command("proc_list", group, "processos, estados e filas de pronto", _proc_list),
+        Command(
+            "proc_run",
+            group,
+            "avança a simulação (até concluir, --ticks N ou --until T)",
+            _proc_run,
+            _configure_run,
+        ),
+        Command("proc_step", group, "avança um tick (1 ms)", _proc_step),
+        Command(
+            "proc_timeline",
+            group,
+            "linha do tempo (Gantt) por processo",
+            _proc_timeline,
+        ),
+        Command("proc_trace", group, "todos os eventos da simulação", _proc_trace),
+        Command(
+            "proc_metrics",
+            group,
+            "TAT, espera, resposta, CPU, utilização e trocas de contexto",
+            _proc_metrics,
+        ),
+        Command(
+            "proc_sched",
+            group,
+            "mostra ou ajusta quantum e preempção",
+            _proc_sched,
+            _configure_sched,
+        ),
+    ):
+        registry.register(command)

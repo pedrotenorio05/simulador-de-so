@@ -19,7 +19,7 @@ gerenciamento de memória e processos/concorrência.
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
-| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
+| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | 🔄 em andamento: ciclo de vida, prioridade + Round-Robin e métricas prontos; syscalls, memória e mutex a seguir |
 
 ## Requisitos
 
@@ -54,6 +54,7 @@ python -m simulador_so --seed 7 --script cenario.txt
 python -m simulador_so --block-size 1KiB --blocks 64  # geometria do disco simulado
 python -m simulador_so --allocation contigua        # estratégia de alocação
 python -m simulador_so --page-size 1KiB --frames 3  # geometria da memória paginada
+python -m simulador_so --quantum 2                  # quantum do Round-Robin, em ms
 python -m simulador_so --help                       # opções e lista de comandos
 ```
 
@@ -187,6 +188,19 @@ de aceitação da etapa).
 Exemplo completo: [`etapa4_memoria.txt`](tests/acceptance/scenarios/etapa4_memoria.txt)
 (região reservada, tradução, page fault, LRU, swap e E/S; cobre os itens de
 aceitação da etapa).
+
+**Etapa 5 — Processos e concorrência**
+
+| Comando | Descrição |
+|---|---|
+| `proc_create <nome> --burst N [--priority P] [--arrival T] [--kind normal\|critical]` | cria um processo com N ms de CPU, chegando T ms depois de agora |
+| `proc_list` | processos, estados e filas de pronto |
+| `proc_run [--ticks N \| --until T]` | avança a simulação e mostra os eventos; sem opção, até todos concluírem |
+| `proc_step` | avança um tick (1 ms) |
+| `proc_timeline` | linha do tempo (Gantt) por processo e da CPU |
+| `proc_trace` | todos os eventos desde o início |
+| `proc_metrics` | TAT, espera, resposta, CPU, utilização e trocas de contexto |
+| `proc_sched [--quantum N] [--preemption sim\|não]` | mostra ou ajusta o escalonador |
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -834,6 +848,72 @@ Os testes conferem, depois de cada operação de sequências aleatórias:
 - cada slot de swap pertence à página que o cita;
 - a versão de cada página é a da sua última escrita.
 
+## Processos (etapa 5)
+
+### Ciclo de vida
+
+```text
+NOVO ──chegada──▶ PRONTO ──despacho──▶ EXECUTANDO ──fim do burst──▶ CONCLUIDO
+                    ▲  ◀──quantum ou preempção──┘    │
+                    │                                │ espera
+                    └──────── fim da espera ── BLOQUEADO
+```
+
+Qualquer outra mudança de estado é recusada (`transição inválida`). Cada
+mudança fecha o intervalo do estado anterior, e as métricas vêm desses
+intervalos.
+
+### Relógio e escalonamento
+
+O tempo é o relógio lógico compartilhado, em ms: **1 tick = 1 ms**, sem
+`sleep()`. Ele só avança com `proc_run` e `proc_step`. Cada tick `[t, t+1)`
+segue sempre esta ordem, o que torna a execução reproduzível:
+
+1. processos com chegada até `t` passam a PRONTO, em ordem de PID;
+2. **preempção por prioridade** (ligada por padrão): se há um pronto de
+   prioridade **estritamente** mais alta, o que executa volta ao **fim** da
+   sua fila, com o quantum zerado;
+3. com a CPU livre, é despachada a cabeça da fila não vazia de maior
+   prioridade;
+4. o processo em execução consome 1 ms de CPU;
+5. em `t+1`, ele conclui se o burst acabou, ou volta ao fim da sua fila se
+   usou o quantum inteiro (Round-Robin).
+
+Prioridade **menor é mais alta**: 1 vem antes de 5. Dentro de cada nível,
+a fila é FIFO. O quantum padrão é 3 ms (`--quantum` ou `proc_sched`). Sem
+preempção, um processo mais prioritário espera o atual esgotar o quantum.
+
+```text
+root@simso:/> proc_timeline
+       0
+    ms 0123456789
+    P1 ###...##
+    P2  ..#....##
+    P3     ##
+   CPU 1112331122
+legenda: # executando, . pronto, b bloqueado; CPU: PID ou - ociosa
+```
+
+Não há envelhecimento (*aging*): um processo de prioridade baixa pode esperar
+indefinidamente enquanto chegarem processos mais prioritários (starvation).
+
+### Métricas
+
+| Métrica | Definição |
+|---|---|
+| turnaround (TAT) | conclusão − chegada |
+| espera (WT) | soma dos intervalos em PRONTO (não conta execução, bloqueio nem o tempo antes da chegada) |
+| resposta | primeiro despacho − chegada |
+| CPU | soma dos intervalos em EXECUTANDO |
+| utilização | ms com algum processo executando ÷ janela observada |
+
+- A **janela observada** vai da primeira chegada à última conclusão (ou até
+  agora, se ainda há processos ativos).
+- **Troca de contexto** é cada despacho de um processo **diferente** do último
+  que executou. O primeiro despacho não conta, e a CPU ociosa não é uma
+  entidade: "P1 → ociosa → P1" não é troca, "P1 → ociosa → P2" é.
+- As médias usam só os processos concluídos.
+
 ## Convenções
 
 - **Unidades binárias.** 1 KiB = 1024 bytes, 1 MiB = 1024 KiB. A entrada
@@ -890,6 +970,9 @@ src/simulador_so/
 │   ├── reserved.py       # região reservada: first-fit/best-fit, liberação, compactação
 │   ├── paging.py         # tabelas de páginas, tradução, page fault, swap, LRU e Segunda Chance
 │   └── service.py        # MemoryService: as duas regiões e eventos memory/...
+├── processes/            # etapa 5
+│   ├── models.py         # estados, transições permitidas e intervalos
+│   └── service.py        # ProcessManager: ticks, filas por prioridade, Round-Robin, métricas
 ├── io/                   # etapa 2
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
@@ -911,12 +994,13 @@ src/simulador_so/
     ├── security_commands.py
     ├── memory_commands.py
     ├── memory_renderer.py
+    ├── process_commands.py
+    ├── process_renderer.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
 ```
 
-O pacote da próxima etapa (`processes/`) é acrescentado quando ela começar.
 
 As dependências seguem uma direção: a interface chama serviços, e serviços
 operam sobre o domínio. O domínio não importa a CLI, e a CLI não contém
@@ -1031,3 +1115,7 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
   - os comandos de memória não passam pelo controle de acesso da etapa 3:
     qualquer sessão, mesmo sem usuário autenticado, pode reservar e liberar
     segmentos.
+- Processos:
+  - não há envelhecimento de prioridade (*aging*) nem mudança de prioridade
+    depois da criação;
+  - a preempção acontece só nas fronteiras de tick (1 ms).

@@ -23,7 +23,12 @@ from pathlib import Path
 from typing import TextIO
 
 from simulador_so.app import Simulator, build_simulator
-from simulador_so.config import FileSystemConfig, SimulatorConfig, paged_memory
+from simulador_so.config import (
+    FileSystemConfig,
+    ProcessConfig,
+    SimulatorConfig,
+    paged_memory,
+)
 from simulador_so.domain.errors import SimulatorError
 from simulador_so.interfaces.cli.catalog import build_registry
 from simulador_so.interfaces.cli.commands import (
@@ -144,6 +149,7 @@ def main(argv: Sequence[str] | None = None, *, out: TextIO | None = None) -> int
                 allocation=args.allocation,
             ),
             memory=paged_memory(args.page_size, args.frames, args.swap_slots),
+            process=ProcessConfig(quantum=args.quantum),
         )
     except SimulatorError as error:
         print(f"simulador_so: {render_error(error)}", file=sys.stderr)

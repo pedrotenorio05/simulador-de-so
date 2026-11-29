@@ -1,0 +1,134 @@
+"""Modelo de processo: estados, transições e registro de intervalos.
+
+Ciclo de vida (§8.1)::
+
+    NOVO ──chegada──▶ PRONTO ──despacho──▶ EXECUTANDO ──fim do burst──▶ CONCLUIDO
+                        ▲   ◀──quantum ou preempção──┘    │
+                        │                                  │ syscall ou mutex ocupado
+                        └──────── fim da espera ─── BLOQUEADO ◀┘
+
+Qualquer outra mudança é recusada com :class:`InvalidTransition`. Cada
+mudança fecha o intervalo do estado anterior e abre o do novo. As métricas
+são calculadas a partir desses intervalos, e não de fórmulas que ignorem
+bloqueios (§8.6).
+"""
+
+from dataclasses import dataclass, field
+from enum import Enum
+
+from simulador_so.domain.errors import InvalidArgument, InvalidTransition
+
+
+class ProcessState(Enum):
+    NEW = "NOVO"
+    READY = "PRONTO"
+    RUNNING = "EXECUTANDO"
+    BLOCKED = "BLOQUEADO"
+    DONE = "CONCLUIDO"
+
+
+ALLOWED_TRANSITIONS: dict[ProcessState, frozenset[ProcessState]] = {
+    ProcessState.NEW: frozenset({ProcessState.READY}),
+    ProcessState.READY: frozenset({ProcessState.RUNNING}),
+    ProcessState.RUNNING: frozenset(
+        {ProcessState.READY, ProcessState.BLOCKED, ProcessState.DONE}
+    ),
+    ProcessState.BLOCKED: frozenset({ProcessState.READY}),
+    ProcessState.DONE: frozenset(),
+}
+
+
+class ProcessKind(Enum):
+    NORMAL = "normal"
+    CRITICAL = "critical"
+
+    @classmethod
+    def parse(cls, text: str) -> "ProcessKind":
+        aliases = {
+            "normal": cls.NORMAL,
+            "critical": cls.CRITICAL,
+            "critico": cls.CRITICAL,
+            "crítico": cls.CRITICAL,
+        }
+        try:
+            return aliases[text.strip().lower()]
+        except KeyError:
+            raise InvalidArgument(
+                f"tipo de processo desconhecido: {text!r} (opções: normal, critical)"
+            ) from None
+
+
+@dataclass(frozen=True, slots=True)
+class StateInterval:
+    """O processo ficou em ``state`` durante ``[start, end)``."""
+
+    state: ProcessState
+    start: int
+    end: int
+
+    @property
+    def duration(self) -> int:
+        return self.end - self.start
+
+
+@dataclass(slots=True)
+class Process:
+    """Registro mutável de um processo, mantido pelo gerenciador."""
+
+    pid: int
+    name: str
+    priority: int
+    kind: ProcessKind
+    arrival: int
+    burst: int
+    created_at: int
+    state: ProcessState = ProcessState.NEW
+    cpu_used: int = 0
+    quantum_used: int = 0
+    first_run: int | None = None
+    finished_at: int | None = None
+    block_reason: str | None = None
+    intervals: list[StateInterval] = field(default_factory=list)
+    _since: int = 0
+
+    def __post_init__(self) -> None:
+        self._since = self.created_at
+
+    @property
+    def remaining(self) -> int:
+        return self.burst - self.cpu_used
+
+    def move(self, target: ProcessState, now: int) -> None:
+        """Muda de estado em ``now``, fechando o intervalo do estado atual."""
+        if target not in ALLOWED_TRANSITIONS[self.state]:
+            raise InvalidTransition(
+                f"transição inválida para o processo {self.pid}: "
+                f"{self.state.value} → {target.value}"
+            )
+        if now < self._since:
+            raise InvalidTransition(
+                f"transição no passado para o processo {self.pid} "
+                f"({now} < {self._since})"
+            )
+        if now > self._since:
+            self.intervals.append(StateInterval(self.state, self._since, now))
+        self.state = target
+        self._since = now
+        if target is ProcessState.RUNNING and self.first_run is None:
+            self.first_run = now
+        if target is ProcessState.DONE:
+            self.finished_at = now
+        if target is not ProcessState.BLOCKED:
+            self.block_reason = None
+
+    def intervals_until(self, now: int) -> tuple[StateInterval, ...]:
+        """Intervalos fechados mais o estado atual até ``now``."""
+        current = (
+            (StateInterval(self.state, self._since, now),)
+            if now > self._since and self.state is not ProcessState.DONE
+            else ()
+        )
+        return (*self.intervals, *current)
+
+    def time_in(self, state: ProcessState, now: int) -> int:
+        return sum(i.duration for i in self.intervals_until(now) if i.state is state)

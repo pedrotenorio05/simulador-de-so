@@ -237,3 +237,28 @@ class SwapFull(MemoryFault):
     """Não há slot de swap para salvar uma página modificada."""
 
     code = "swap_cheio"
+
+
+# --- Processos ------------------------------------------------------------------
+
+
+class ProcessError(SimulatorError):
+    """Base das falhas do gerenciador de processos."""
+
+    code = "erro_processo"
+
+
+class InvalidTransition(ProcessError):
+    """Mudança de estado não permitida pelo ciclo de vida do processo."""
+
+    code = "transicao_invalida"
+
+
+class UnknownProcess(ProcessError):
+    code = "processo_inexistente"
+
+
+class SimulationStalled(ProcessError):
+    """A simulação não pode avançar: há processos, mas nenhum progride."""
+
+    code = "simulacao_travada"

@@ -6,7 +6,12 @@ import sys
 from dataclasses import dataclass
 from typing import NoReturn
 
-from simulador_so.config import DEFAULT_SEED, FileSystemConfig, MemoryConfig
+from simulador_so.config import (
+    DEFAULT_SEED,
+    FileSystemConfig,
+    MemoryConfig,
+    ProcessConfig,
+)
 from simulador_so.domain.units import format_bytes
 from simulador_so.interfaces.cli.commands import (
     Command,
@@ -140,6 +145,14 @@ def build_program_parser(registry: CommandRegistry) -> argparse.ArgumentParser:
         default=memory.swap_slots,
         metavar="N",
         help=f"slots de swap, uma página cada (padrão: {memory.swap_slots})",
+    )
+    process = ProcessConfig()
+    parser.add_argument(
+        "--quantum",
+        type=positive_int_argument,
+        default=process.quantum,
+        metavar="MS",
+        help=f"quantum do Round-Robin, em ms (padrão: {process.quantum})",
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument(

@@ -289,6 +289,33 @@ def paged_memory(
     )
 
 
+MIN_PRIORITY_LEVEL = 1
+MAX_PRIORITY_LEVEL = 5
+MAX_QUANTUM = 1000
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessConfig:
+    """Escalonamento de processos (etapa 5).
+
+    - ``quantum``: fatia de tempo do Round-Robin, em ms lógicos (1 tick = 1 ms);
+    - ``preemption``: se a chegada (ou o desbloqueio) de um processo de
+      prioridade **mais alta** interrompe o que está executando;
+    - prioridades vão de 1 (mais alta) a 5 (mais baixa).
+    """
+
+    quantum: int = 3
+    preemption: bool = True
+
+    def __post_init__(self) -> None:
+        with _configuration_errors():
+            require_positive_int(self.quantum, "quantum")
+        if self.quantum > MAX_QUANTUM:
+            raise ConfigurationError(f"quantum acima de {MAX_QUANTUM} ms")
+        if not isinstance(self.preemption, bool):
+            raise ConfigurationError("preempção deve ser verdadeiro ou falso")
+
+
 @dataclass(frozen=True, slots=True)
 class SimulatorConfig:
     """Parâmetros globais da simulação.
@@ -303,6 +330,7 @@ class SimulatorConfig:
     io: IOConfig = field(default_factory=IOConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    process: ProcessConfig = field(default_factory=ProcessConfig)
 
     def __post_init__(self) -> None:
         with _configuration_errors():
@@ -315,3 +343,5 @@ class SimulatorConfig:
             raise ConfigurationError("configuração de segurança inválida")
         if not isinstance(self.memory, MemoryConfig):
             raise ConfigurationError("configuração de memória inválida")
+        if not isinstance(self.process, ProcessConfig):
+            raise ConfigurationError("configuração de processos inválida")

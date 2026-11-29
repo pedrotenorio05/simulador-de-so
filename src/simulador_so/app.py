@@ -20,6 +20,7 @@ from simulador_so.filesystem.service import FileSystemService
 from simulador_so.io.service import BlockDeviceInfo, IOService
 from simulador_so.io.storage import StorageLab
 from simulador_so.memory.service import MemoryService
+from simulador_so.processes.service import ProcessManager
 from simulador_so.security.access import AccessControl
 from simulador_so.security.encryption import KeyStore
 from simulador_so.security.service import SecurityService
@@ -39,6 +40,7 @@ class Simulator:
     storage: StorageLab
     security: SecurityService
     memory: MemoryService
+    processes: ProcessManager
     session: Session
 
     def format_filesystem(self, config: FileSystemConfig) -> None:
@@ -86,5 +88,6 @@ def build_simulator(
             clock, events, config.security, access, filesystem, keys
         ),
         memory=MemoryService(events, config.memory),
+        processes=ProcessManager(clock, events, config.process),
         session=Session(filesystem),
     )
