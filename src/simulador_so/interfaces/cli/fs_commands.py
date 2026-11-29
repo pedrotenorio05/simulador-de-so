@@ -66,6 +66,16 @@ def positive_int_argument(text: str) -> int:
     return value
 
 
+def non_negative_int_argument(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"inteiro inválido: {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("não pode ser negativo")
+    return value
+
+
 def _path_argument(parser: argparse.ArgumentParser, help_text: str) -> None:
     parser.add_argument("caminho", help=help_text)
 

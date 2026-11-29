@@ -118,7 +118,8 @@ def _tree_label(
         denied = " [sem permissão para listar]" if entry.denied else ""
         return f"{prefix}{label}/{denied}"
     assert entry.size is not None
-    return f"{prefix}{label} ({format_bytes(entry.size)})"
+    locked = " [cifrado]" if entry.encrypted else ""
+    return f"{prefix}{label} ({format_bytes(entry.size)}){locked}"
 
 
 def _long_prefix(entry: TreeEntry, names: OwnerNames) -> str:
@@ -197,6 +198,7 @@ def render_written(info: FileInfo, previous_size: int, block_size: int) -> list[
     return [
         f"arquivo gravado: {info.path} — {render_size(info.size)} "
         f"(antes: {render_size(previous_size)})",
+        *(f"  {line}" for line in _encryption_lines(info)),
         *(f"  {line}" for line in _file_allocation_lines(info, block_size)),
     ]
 
@@ -206,6 +208,7 @@ def render_file_contents(info: FileInfo, block_size: int) -> list[str]:
         f"arquivo: {info.path}",
         f"tamanho lógico: {render_size(info.size)}",
         f"conteúdo: {info.content_mode.value}",
+        *_encryption_lines(info),
         *_file_allocation_lines(info, block_size),
     ]
     if info.content is None:
@@ -218,6 +221,15 @@ def render_file_contents(info: FileInfo, block_size: int) -> list[str]:
         lines.append("---")
         lines.extend(info.content.decode("utf-8", errors="replace").splitlines())
     return lines
+
+
+def _encryption_lines(info: FileInfo) -> list[str]:
+    if not info.encrypted:
+        return []
+    return [
+        f"criptografia: AES-256-GCM; {info.stored_size} B gravados nos blocos "
+        "(nonce + ciphertext + etiqueta); a chave fica fora do disco"
+    ]
 
 
 def render_stat(
@@ -239,6 +251,7 @@ def render_stat(
         *ownership,
         f"tamanho lógico: {render_size(info.size)}",
         f"conteúdo: {info.content_mode.value}",
+        *_encryption_lines(info),
         f"criado em: {info.created_at} ms; modificado em: {info.modified_at} ms",
         *_file_allocation_lines(info, block_size),
     ]
@@ -380,7 +393,8 @@ def render_file_table(report: DiskReport) -> list[str]:
 
 
 def _file_heading(file: FileAllocation) -> str:
-    return (
-        f"  {file.path} — {render_size(file.size)}, {file.content_mode.value} "
-        f"(inode {file.inode})"
-    )
+    size = render_size(file.size)
+    if file.cipher_overhead:
+        plain = render_size(file.logical_size)
+        size = f"{plain} em claro, {file.size} B gravados (cifrado)"
+    return f"  {file.path} — {size}, {file.content_mode.value} (inode {file.inode})"

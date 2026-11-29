@@ -24,11 +24,13 @@ from simulador_so.domain.errors import (
     SimulatorError,
 )
 from simulador_so.domain.events import Event, EventBus
+from simulador_so.filesystem.block_device import BlockInfo
 from simulador_so.filesystem.models import Directory
-from simulador_so.filesystem.service import FileSystemService
+from simulador_so.filesystem.service import FileInfo, FileSystemService
 from simulador_so.security.access import AccessControl
 from simulador_so.security.audit import AuditEntry, AuditLog, AuditOutcome
 from simulador_so.security.authentication import Authenticator, PasswordHasher, fail
+from simulador_so.security.encryption import KeyStore
 from simulador_so.security.identity import (
     ADMIN_GROUP,
     ROOT_UID,
@@ -38,8 +40,10 @@ from simulador_so.security.identity import (
     UserInfo,
     validate_principal_name,
 )
+from simulador_so.security.integrity import Antivirus, IntegrityMonitor, ScanReport
 from simulador_so.security.permissions import Credentials, parse_mode
 
+ALLOWED = AuditOutcome.ALLOWED
 HOME_ROOT = "/home"
 HOME_MODE = 0o700
 ANONYMOUS = "anônimo"
@@ -53,9 +57,13 @@ class SecurityService:
         config: SecurityConfig,
         access: AccessControl,
         filesystem: FileSystemService,
+        keys: KeyStore,
     ) -> None:
         self._access = access
         self._filesystem = filesystem
+        self._keys = keys
+        self._integrity = IntegrityMonitor(events, filesystem)
+        self._antivirus = Antivirus(filesystem, self._integrity, keys)
         self._identity = IdentityStore()
         self._hasher = PasswordHasher(
             config.pbkdf2_iterations, config.min_password_length
@@ -75,6 +83,14 @@ class SecurityService:
     @property
     def access(self) -> AccessControl:
         return self._access
+
+    @property
+    def integrity(self) -> IntegrityMonitor:
+        return self._integrity
+
+    @property
+    def keys(self) -> KeyStore:
+        return self._keys
 
     def credentials_for(self, uid: int) -> Credentials:
         user = self._identity.user_by_uid(uid)
@@ -261,6 +277,77 @@ class SecurityService:
             self.current_name(), "chown", path, AuditOutcome.ALLOWED, f"{owner}:{group}"
         )
         return owner, group
+
+    # --- criptografia, blocos brutos e antivírus --------------------------------
+
+    def encrypt_file(self, path: str, cwd: Directory | None) -> FileInfo:
+        info = self._filesystem.encrypt_file(path, cwd=cwd)
+        self._audit.record(self.current_name(), "cifrar arquivo", info.path, ALLOWED)
+        return info
+
+    def decrypt_file(self, path: str, cwd: Directory | None) -> FileInfo:
+        info = self._filesystem.decrypt_file(path, cwd=cwd)
+        self._audit.record(self.current_name(), "decifrar arquivo", info.path, ALLOWED)
+        return info
+
+    def inspect_block(self, index: int) -> BlockInfo:
+        info = self._filesystem.inspect_block(index)
+        self._audit.record(
+            self.current_name(), "inspecionar bloco bruto", f"bloco {index}", ALLOWED
+        )
+        return info
+
+    def search_blocks(self, text: str) -> list[int]:
+        found = self._filesystem.search_blocks(text.encode("utf-8"))
+        self._audit.record(
+            self.current_name(), "procurar nos blocos brutos", "disco", ALLOWED
+        )
+        return found
+
+    def corrupt_block(self, index: int, offset: int) -> BlockInfo:
+        info = self._filesystem.corrupt_block(index, offset)
+        self._audit.record(
+            self.current_name(),
+            "corromper bloco (simulação)",
+            f"bloco {index}",
+            ALLOWED,
+            f"bit invertido no byte {offset}",
+        )
+        return info
+
+    def tamper_block(self, index: int, offset: int, text: str | None) -> BlockInfo:
+        data = None if text is None else text.encode("utf-8")
+        info = self._filesystem.tamper_block(index, offset, data)
+        self._audit.record(
+            self.current_name(),
+            "adulterar bloco (simulação)",
+            f"bloco {index}",
+            ALLOWED,
+            f"bits do byte {offset} invertidos"
+            if data is None
+            else f"{len(data)} B sobrescritos a partir do byte {offset}",
+        )
+        return info
+
+    def antivirus_scan(self) -> ScanReport:
+        """Varredura completa do disco, em modo núcleo (exige administrador)."""
+        self._require_admin("executar o antivírus", "disco")
+        with self.kernel("varredura do antivírus"):
+            report = self._antivirus.scan()
+        for alert in report.alerts:
+            blocks = ", ".join(str(b) for b in alert.blocks)
+            noun = "bloco" if len(alert.blocks) == 1 else "blocos"
+            self.record_alert(
+                f"antivírus: {alert.kind.value}", alert.path, f"{noun} {blocks}"
+            )
+        self._audit.record(
+            self.current_name(),
+            "varredura do antivírus",
+            "disco",
+            ALLOWED,
+            f"{report.files_scanned} arquivo(s), {len(report.alerts)} alerta(s)",
+        )
+        return report
 
     @contextmanager
     def kernel(self, reason: str) -> Iterator[None]:

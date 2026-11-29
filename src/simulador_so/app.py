@@ -20,6 +20,7 @@ from simulador_so.filesystem.service import FileSystemService
 from simulador_so.io.service import BlockDeviceInfo, IOService
 from simulador_so.io.storage import StorageLab
 from simulador_so.security.access import AccessControl
+from simulador_so.security.encryption import KeyStore
 from simulador_so.security.service import SecurityService
 from simulador_so.session import Session
 
@@ -62,8 +63,9 @@ def build_simulator(
     rng = rng if rng is not None else random.Random(config.seed)
     events = EventBus(clock)
     access = AccessControl()
+    keys = KeyStore()
     filesystem = FileSystemService(
-        clock, events, config.filesystem, credentials=access.current
+        clock, events, config.filesystem, credentials=access.current, cipher=keys
     )
 
     def block_device() -> BlockDeviceInfo:
@@ -78,6 +80,8 @@ def build_simulator(
         filesystem=filesystem,
         io=IOService(clock, events, config.io, block_device),
         storage=StorageLab(events),
-        security=SecurityService(clock, events, config.security, access, filesystem),
+        security=SecurityService(
+            clock, events, config.security, access, filesystem, keys
+        ),
         session=Session(filesystem),
     )

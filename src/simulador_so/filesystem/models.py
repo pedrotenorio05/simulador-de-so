@@ -144,12 +144,13 @@ class Directory(FileSystemNode):
 class File(FileSystemNode):
     """Arquivo regular: folha da árvore, equivalente a um inode.
 
-    Guarda o tamanho lógico, o modo do conteúdo e a referência de alocação
+    Guarda o tamanho, o modo do conteúdo e a referência de alocação
     (:class:`Extent`). Os bytes não ficam aqui: ficam nos blocos do disco
-    simulado, que são a fonte única do conteúdo.
+    simulado, que são a fonte única do conteúdo. Num arquivo cifrado, os
+    blocos guardam o ciphertext, e ``size`` conta esses bytes.
     """
 
-    __slots__ = ("content_mode", "extent", "size")
+    __slots__ = ("cipher_overhead", "content_mode", "extent", "size")
 
     kind = NodeKind.FILE
     default_mode = DEFAULT_FILE_MODE
@@ -169,3 +170,15 @@ class File(FileSystemNode):
         self.size = size
         self.content_mode = content_mode
         self.extent = extent if extent is not None else Extent()
+        # Bytes de nonce e etiqueta somados ao conteúdo quando o arquivo é
+        # cifrado; 0 indica arquivo em claro. ``size`` conta os bytes gravados.
+        self.cipher_overhead = 0
+
+    @property
+    def encrypted(self) -> bool:
+        return self.cipher_overhead > 0
+
+    @property
+    def logical_size(self) -> int:
+        """Tamanho do conteúdo em claro (``size`` menos o overhead da cifra)."""
+        return self.size - self.cipher_overhead

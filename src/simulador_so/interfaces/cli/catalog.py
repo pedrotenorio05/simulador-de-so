@@ -21,4 +21,5 @@ def build_registry() -> CommandRegistry:
     io_commands.register(registry)
     storage_commands.register(registry)
     security_commands.register(registry)
+    security_commands.register_protection(registry)
     return registry

@@ -176,3 +176,9 @@ class DecryptionFailed(SecurityError):
     incorreta ou dados adulterados."""
 
     code = "falha_na_decifragem"
+
+
+class CorruptedBlock(SecurityError):
+    """Um bloco lido não confere com a própria soma de verificação (CRC32)."""
+
+    code = "bloco_corrompido"

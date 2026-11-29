@@ -200,6 +200,12 @@ class FileAllocation:
     allocated_bytes: int
     last_block_bytes: int
     internal_fragmentation: int
+    cipher_overhead: int = 0
+    """Num arquivo cifrado, bytes de nonce e etiqueta incluídos em ``size``."""
+
+    @property
+    def logical_size(self) -> int:
+        return self.size - self.cipher_overhead
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +252,7 @@ class DiskReport:
 
     @property
     def logical_bytes(self) -> int:
-        return sum(file.size for file in self.files)
+        return sum(file.logical_size for file in self.files)
 
     @property
     def allocated_data_bytes(self) -> int:
@@ -268,6 +274,7 @@ def file_allocation(file: File, strategy: AllocationStrategy) -> FileAllocation:
         allocated_bytes=allocated,
         last_block_bytes=layout[-1] if layout else 0,
         internal_fragmentation=allocated - file.size,
+        cipher_overhead=file.cipher_overhead,
     )
 
 

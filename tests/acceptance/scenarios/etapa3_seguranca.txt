@@ -1,0 +1,87 @@
+# Etapa 3 — Segurança e proteção (§6.7)
+#
+# Mostra, em ordem: usuários e senhas (1, 2), operações administrativas (3),
+# a matriz rwx (4), negações sem efeito (5), criptografia em repouso (6, 7)
+# e a auditoria de integridade (8).
+
+# --- usuários e grupos (root começa sem senha: definimos uma) ---------------
+whoami
+passwd --password senha-do-root
+user_add alice --password segredo-alice --home
+user_add bob --password segredo-bob1 --home
+user_add carol --password segredo-carol --home
+group_add dev --members alice,bob
+user_list
+
+# --- um diretório de projeto: alice é dona, o grupo dev pode ler ---------
+mkdir /projetos
+chown alice:dev /projetos
+chmod 750 /projetos
+
+# --- login inválido e válido (2) -----------------------------------------
+!login alice --password senha-errada
+!login fulano --password qualquer-uma
+login alice --password segredo-alice
+create /projetos/plano.txt 0
+write_file /projetos/plano.txt "Plano do projeto: entregar a etapa 3"
+chmod 640 /projetos/plano.txt
+chown :dev /projetos/plano.txt
+tree -l /projetos
+
+# --- matriz rwx (4): bob é do grupo dev, carol cai em "outros" ----------------
+login bob --password segredo-bob1
+read_file /projetos/plano.txt
+!write_file /projetos/plano.txt "bob passou por aqui"
+!create /projetos/bob.txt 0
+login carol --password segredo-carol
+!read_file /projetos/plano.txt
+!cd /projetos
+tree -l /
+
+# --- operações administrativas negadas (3) ---------------------------------
+!user_add eve --password segredo-eve
+!chown carol:carol /home/carol
+!fs_status
+!audit_log
+!disk_inspect 2
+
+# --- criptografia em repouso (6) -------------------------------------------
+login alice --password segredo-alice
+create diario.txt 0
+write_file diario.txt "Diario: a combinacao do cofre e 4-8-15"
+encrypt_file diario.txt
+read_file diario.txt
+
+# --- de volta como administrador: o disco por dentro ---------------------------
+login root --password senha-do-root
+disk_search "Plano do projeto"
+disk_search "combinacao do cofre"
+fs_status -d
+
+# --- integridade e antivírus (8) ------------------------------------------
+# A assinatura é uma string de laboratório inofensiva, não código.
+create /amostra.txt 0
+write_file /amostra.txt "arquivo de teste: SIMSO-TESTE-ASSINATURA-INOFENSIVA"
+create /relatorio.txt 0
+write_file /relatorio.txt "Relatorio financeiro: saldo 1000"
+antivirus_scan
+
+# Corrupção acidental: um bit trocado; o CRC32 do bloco deixa de conferir.
+disk_corrupt 2 --offset 5
+!read_file /projetos/plano.txt
+
+# Adulteração: bytes trocados e CRC recalculado. Só o hash de referência vê.
+disk_tamper 8 9999 --offset 28
+read_file /relatorio.txt
+
+# Adulteração do ciphertext (7): a etiqueta do AES-GCM não confere.
+disk_tamper 4 --offset 30
+!read_file /home/alice/diario.txt
+
+antivirus_scan
+audit_log --last 12
+
+# --- usuário comum não roda o antivírus nem mexe em blocos brutos (3) ------
+login bob --password segredo-bob1
+!antivirus_scan
+!disk_tamper 2 x

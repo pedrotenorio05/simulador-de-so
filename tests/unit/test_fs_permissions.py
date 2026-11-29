@@ -219,6 +219,27 @@ def test_owner_may_chmod_but_not_chown(sim: Simulator) -> None:
         sim.filesystem.chown(PLAN, sim.security.identity.user("bob").uid)
 
 
+def test_owner_may_change_group_only_to_a_group_of_their_own(sim: Simulator) -> None:
+    identity = sim.security.identity
+    dev, carol = identity.group("dev").gid, identity.group("carol").gid
+    alice = identity.user("alice")
+    sim.filesystem.chown(PLAN, group=alice.primary_gid)
+    login(sim, "alice")
+    assert sim.filesystem.chown(PLAN, group=dev) == (alice.uid, alice.primary_gid)
+    assert sim.filesystem.resolve(PLAN).group == dev
+    before = snapshot(sim.filesystem)
+    with pytest.raises(PermissionDenied, match="não pertence ao grupo"):
+        sim.filesystem.chown(PLAN, group=carol)
+    assert snapshot(sim.filesystem) == before
+    assert sim.filesystem.resolve(PLAN).group == dev
+
+
+def test_non_owner_cannot_change_group(sim: Simulator) -> None:
+    login(sim, "bob")  # bob é do grupo dev, mas não é o dono
+    with pytest.raises(PermissionDenied, match="só o dono"):
+        sim.filesystem.chown(PLAN, group=sim.security.identity.group("bob").gid)
+
+
 def test_non_owner_cannot_chmod(sim: Simulator) -> None:
     sim.filesystem.chmod("/projeto", 0o755)
     sim.filesystem.chmod(PLAN, 0o666)  # escrita no arquivo não dá direito a chmod

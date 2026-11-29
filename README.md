@@ -17,15 +17,17 @@ gerenciamento de memória e processos/concorrência.
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
-| 3 — Segurança | usuários, senhas, permissões rwx, criptografia, integridade | 🔄 em andamento: usuários, autenticação e permissões prontos; criptografia e integridade a seguir |
+| 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
 
 ## Requisitos
 
 - Python **3.11 ou superior**.
-- O núcleo usa apenas a biblioteca padrão. `pytest` e `ruff` são
-  dependências de desenvolvimento.
+- Uma única dependência: [`cryptography`](https://cryptography.io) (versão
+  41 ou superior), usada para a criptografia AES-GCM da etapa 3. O restante
+  usa só a biblioteca padrão. `pytest` e `ruff` são dependências de
+  desenvolvimento.
 
 ## Instalação
 
@@ -35,8 +37,9 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
-Sem instalar, é possível executar a partir do diretório do projeto com
-`PYTHONPATH=src python -m simulador_so`.
+Sem instalar o projeto, é possível executar a partir do diretório dele com
+`PYTHONPATH=src python -m simulador_so`, desde que a `cryptography` esteja
+instalada (`pip install cryptography`).
 
 ## Uso
 
@@ -148,8 +151,18 @@ Exemplos completos: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt)
 | `user_list` | usuários, grupos e situação (administrador, sem senha, bloqueado) |
 | `user_unlock <usuário>` | desbloqueia uma conta após falhas seguidas (exige administrador) |
 | `chmod <modo> <caminho>` | altera as permissões, em octal (ex.: `750`); só o dono ou um administrador |
-| `chown <dono>[:grupo] <caminho>` | altera dono e/ou grupo (`:grupo` muda só o grupo); exige administrador |
+| `chown <dono>[:grupo] <caminho>` | altera dono e/ou grupo (`:grupo` muda só o grupo); mudar o dono exige administrador, e o dono pode mudar o grupo para um grupo do qual faz parte |
 | `audit_log [--last N]` | log de auditoria: logins, negações, alterações e alertas (exige administrador) |
+| `encrypt_file <caminho>` / `decrypt_file <caminho>` | passa a guardar o arquivo cifrado com AES-256-GCM / volta a guardá-lo em claro (dono ou administrador) |
+| `disk_inspect <bloco> [--bytes N]` | bytes brutos de um bloco, em hexadecimal, com o CRC32 (exige administrador) |
+| `disk_search <texto>` | blocos em que um texto aparece **em claro** (exige administrador) |
+| `disk_corrupt <bloco> [--offset N]` | simula corrupção acidental: inverte um bit sem atualizar o CRC32 (exige administrador) |
+| `disk_tamper <bloco> [texto] [--offset N]` | simula adulteração: sobrescreve bytes e recalcula o CRC32; sem texto, inverte os bits de um byte (exige administrador) |
+| `antivirus_scan` | verifica CRC32, hashes de referência e a assinatura de teste em todo o disco (exige administrador) |
+
+Exemplo completo: [`etapa3_seguranca.txt`](tests/acceptance/scenarios/etapa3_seguranca.txt)
+(usuários, matriz rwx, negações, criptografia e antivírus; cobre os itens
+de aceitação da etapa).
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -556,8 +569,10 @@ membros de `admin`) têm acesso total.
 | listar um diretório (`tree`) | `r` no diretório |
 | atravessar um diretório (qualquer caminho que passe por ele, `cd`) | `x` em **cada** diretório do caminho |
 | criar ou remover entradas (`create`, `mkdir`, `delete`, `rmdir`) | `w` e `x` no diretório pai |
-| `chmod` | ser o dono ou administrador |
-| `chown`, `fs_format`, `fs_compact`, `fs_status` | administrador |
+| `chmod`, `encrypt_file`, `decrypt_file` | ser o dono ou administrador |
+| `disk_inspect`, `disk_search`, `disk_corrupt`, `disk_tamper`, `antivirus_scan` | administrador |
+| `chown` mudando o dono, `fs_format`, `fs_compact`, `fs_status` | administrador |
+| `chown :grupo` (só o grupo) | ser o dono e membro do grupo de destino, ou administrador |
 
 No `tree`, um subdiretório que você pode atravessar mas não listar aparece
 marcado com `[sem permissão para listar]`. As mensagens de negação dizem
@@ -575,18 +590,79 @@ pela mesma resolução e pelas mesmas checagens.
 
 ### Modo núcleo
 
-Serviços internos (como o antivírus, a seguir) precisam ler blocos de
+Serviços internos (como o antivírus) precisam ler blocos de
 qualquer arquivo. Para isso existe o **modo núcleo**, uma elevação
 temporária que só o código do simulador pode pedir: não há comando, opção
 ou usuário que a ative pela CLI. Cada elevação é registrada na auditoria com
 o usuário que a originou e o motivo.
+
+### Criptografia em repouso
+
+`encrypt_file` passa a guardar um arquivo cifrado com **AES-256-GCM**, uma
+cifra autenticada, implementada pela biblioteca `cryptography`. O simulador
+não inventa algoritmo próprio.
+
+- Cada arquivo cifrado tem a própria chave de 256 bits, gerada pelo sistema
+  operacional real. As chaves ficam num **cofre do núcleo, fora do disco
+  simulado**: os blocos guardam só `nonce ‖ ciphertext ‖ etiqueta`. Guardar a
+  chave junto ao ciphertext anularia a proteção.
+- A cifragem acontece **antes** de os bytes chegarem aos blocos: nem por um
+  instante o texto em claro de um arquivo cifrado é gravado no disco.
+  `disk_search` mostra isso.
+- Cada gravação usa um **nonce novo** de 96 bits; o cofre recusa repetir um
+  nonce com a mesma chave. Por isso gravar o mesmo texto duas vezes produz
+  ciphertexts diferentes.
+- O número do inode entra como dado associado (AAD): o ciphertext de um
+  arquivo, copiado para outro, não é aceito.
+- Chave errada ou qualquer bit alterado faz a leitura falhar com
+  `falha na decifragem` (a etiqueta de 128 bits não confere), sem devolver
+  dados parciais. Um arquivo vazio também é autenticado.
+- O arquivo cifrado ocupa 28 B a mais no disco (12 de nonce e 16 de
+  etiqueta). `stat`, `read_file` e `fs_status -d` mostram o tamanho em claro e
+  o gravado; `tree` marca o arquivo com `[cifrado]`.
+- Apagar um arquivo descarta a chave (*crypto-shredding*), e formatar o
+  disco descarta todas.
+- As permissões continuam valendo: a criptografia protege contra quem lê o
+  disco por fora do sistema de arquivos, não substitui o `rwx`.
+
+### Integridade e antivírus
+
+O `antivirus_scan` roda em modo núcleo e separa três situações:
+
+| Alerta | Como é detectado | Ação recomendada |
+|---|---|---|
+| corrupção acidental | o **CRC32** gravado com o bloco não confere com os bytes | restaurar de um backup; se repetir, trocar o disco |
+| divergência do hash de referência | o **SHA-256** do bloco difere do registrado na última gravação legítima, embora o CRC confira | isolar o arquivo, investigar e restaurar de um backup confiável |
+| assinatura de amostra (teste) | o conteúdo, decifrado se preciso, contém `SIMSO-TESTE-ASSINATURA-INOFENSIVA` | quarentena e remoção |
+
+Cada alerta informa o arquivo, os blocos e a ação recomendada, e vai para a
+auditoria.
+
+- O **CRC32** é calculado pelo próprio disco a cada gravação. Ele pega erros
+  da mídia, mas quem altera um bloco de propósito pode recalculá-lo
+  (`disk_tamper` faz isso). A leitura de um bloco com CRC inválido é
+  recusada.
+- O **hash de referência** fica com um monitor do núcleo, que o atualiza
+  apenas ao observar gravações feitas pelo sistema de arquivos, já
+  autorizadas pelas permissões. Nenhum comando o altera diretamente.
+  Assim, um usuário sem privilégio não consegue trocar o conteúdo e o hash
+  ao mesmo tempo. Uma alteração por fora, como a de `disk_tamper`, não
+  atualiza a referência, e por isso é detectada.
+- Num arquivo em claro, a adulteração **passa despercebida na leitura**: o
+  conteúdo falso é lido sem erro, e só a varredura o denuncia. Num arquivo
+  cifrado, a própria leitura falha.
+- A assinatura é uma string de laboratório inofensiva, no espírito do
+  arquivo de teste EICAR. Não é código executável.
+- Compactação e realocação movem um bloco corrompido **com** o CRC original:
+  mover dados não "conserta" uma corrupção.
 
 ### Auditoria
 
 O `audit_log` registra, com horário lógico: logins (permitidos e negados, com
 o motivo real), logouts, bloqueios de conta (como alerta), criação de
 usuários e grupos, trocas de senha, `chmod`/`chown`, negações de acesso no
-sistema de arquivos e elevações ao modo núcleo. Só administradores podem
+sistema de arquivos, elevações ao modo núcleo, cifragens, inspeções e
+alterações simuladas de blocos, varreduras e cada alerta do antivírus. Só administradores podem
 consultá-lo.
 
 ## Convenções
@@ -628,7 +704,7 @@ src/simulador_so/
 ├── filesystem/           # etapa 1
 │   ├── models.py         # Directory, File (inode) e metadados
 │   ├── path_resolver.py  # validação de nomes e resolução de caminhos
-│   ├── block_device.py   # disco de blocos; recusa dupla alocação/liberação
+│   ├── block_device.py   # disco de blocos com CRC32; recusa dupla alocação/liberação
 │   ├── allocation.py     # AllocationStrategy, alocação indexada e contígua, compactação
 │   ├── service.py        # FileSystemService: único ponto que altera árvore e disco
 │   └── diagnostics.py    # invariantes e relatório de ocupação do disco
@@ -637,6 +713,8 @@ src/simulador_so/
 │   ├── authentication.py # hash PBKDF2, verificação e bloqueio de contas
 │   ├── permissions.py    # Credentials, regra rwx (decide), modos
 │   ├── access.py         # AccessControl: credenciais da sessão e modo núcleo
+│   ├── encryption.py     # KeyStore: chaves por arquivo e AES-GCM
+│   ├── integrity.py      # hashes de referência e antivírus
 │   ├── audit.py          # log de auditoria
 │   └── service.py        # SecurityService: sessão, administração, auditoria
 ├── io/                   # etapa 2
@@ -754,4 +832,16 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
   - não há remoção de usuários ou grupos nem retirada de membros;
   - as credenciais (grupos) são fixadas no login; o bloqueio de conta é
     por falhas seguidas, sem expiração por tempo;
-  - `chown` só é permitido a administradores, como no Linux.
+  - como no Linux, só administradores mudam o dono de um arquivo; o dono
+    pode mudar o grupo, para um grupo do qual faz parte;
+  - arquivos novos recebem o grupo primário de quem os criou (não há o bit
+    setgid em diretórios para herdar o grupo do diretório).
+  - o cofre de chaves vive na memória do mesmo processo; num sistema real
+    ficaria num módulo de hardware (TPM, Secure Enclave) ou seria derivado
+    da senha do usuário. Não há rotação de chaves;
+  - o antivírus só detecta e recomenda: não há quarentena automática, reparo
+    nem backup para restaurar;
+  - o hash de referência é atualizado por eventos internos do sistema de
+    arquivos: quem executa código no mesmo processo poderia forjá-los;
+  - `disk_corrupt` e `disk_tamper` atuam só em blocos de dados com conteúdo
+    armazenado (não em blocos de índice nem de metadados).

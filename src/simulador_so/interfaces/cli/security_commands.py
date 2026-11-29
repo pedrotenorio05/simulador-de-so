@@ -9,6 +9,7 @@ import argparse
 
 from simulador_so.domain.errors import InvalidArgument
 from simulador_so.filesystem.models import NodeKind
+from simulador_so.filesystem.service import FileInfo
 from simulador_so.interfaces.cli.commands import (
     Command,
     CommandContext,
@@ -16,7 +17,11 @@ from simulador_so.interfaces.cli.commands import (
     CommandRegistry,
     CommandResult,
 )
-from simulador_so.interfaces.cli.fs_commands import positive_int_argument
+from simulador_so.interfaces.cli.fs_commands import (
+    non_negative_int_argument,
+    positive_int_argument,
+)
+from simulador_so.interfaces.cli.fs_renderer import block_ranges, plural, render_size
 from simulador_so.security.identity import UserInfo
 from simulador_so.security.permissions import format_mode
 
@@ -265,7 +270,7 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "chown",
             group,
-            "altera dono e grupo (exige administrador)",
+            "altera o dono (admin) ou o grupo (dono, para um grupo seu)",
             _chown,
             _configure_chown,
         ),
@@ -278,3 +283,215 @@ def register(registry: CommandRegistry) -> None:
         ),
     ):
         registry.register(command)
+
+
+# --- criptografia, blocos brutos e antivírus ----------------------------------
+
+DUMP_WIDTH = 16
+
+
+def _path_only(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("caminho")
+
+
+def _block_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("bloco", type=non_negative_int_argument)
+
+
+def _encryption_line(info: FileInfo) -> str:
+    return (
+        f"{info.path}: {render_size(info.size)} em claro → "
+        f"{info.stored_size} B gravados (nonce de 12 B + ciphertext + etiqueta "
+        f"de 16 B); blocos de dados: {block_ranges(info.data_blocks) or 'nenhum'}"
+    )
+
+
+def _encrypt_file(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    info = simulator.security.encrypt_file(args.caminho, simulator.session.cwd)
+    return CommandResult.of(
+        "arquivo cifrado com AES-256-GCM (chave própria, guardada fora do disco)",
+        f"  {_encryption_line(info)}",
+    )
+
+
+def _decrypt_file(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    info = simulator.security.decrypt_file(args.caminho, simulator.session.cwd)
+    return CommandResult.of(
+        f"arquivo decifrado: {info.path} — {render_size(info.size)} em claro; "
+        "chave descartada",
+        f"  blocos de dados: {block_ranges(info.data_blocks) or 'nenhum'}",
+    )
+
+
+def _configure_inspect(parser: argparse.ArgumentParser) -> None:
+    _block_argument(parser)
+    parser.add_argument(
+        "--bytes",
+        type=positive_int_argument,
+        default=64,
+        help="quantos bytes mostrar (padrão: 64)",
+    )
+
+
+def hex_dump(data: bytes) -> list[str]:
+    lines = []
+    for start in range(0, len(data), DUMP_WIDTH):
+        chunk = data[start : start + DUMP_WIDTH]
+        hexes = " ".join(f"{byte:02x}" for byte in chunk)
+        text = "".join(chr(b) if 0x20 <= b < 0x7F else "." for b in chunk)
+        lines.append(f"  {start:04x}  {hexes:<{DUMP_WIDTH * 3 - 1}}  |{text}|")
+    return lines
+
+
+def _disk_inspect(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    block = simulator.security.inspect_block(args.bloco)
+    owner = "—" if block.owner is None else f"inode {block.owner}"
+    lines = [
+        f"bloco {block.index}: {block.kind.value}, {owner}, "
+        f"{block.used_bytes} B válidos de {block.capacity} B"
+    ]
+    if block.data is None:
+        lines.append("  sem bytes armazenados (livre, reservado ou sintético)")
+        return CommandResult.of(*lines)
+    status = "confere" if block.checksum_ok else "NÃO confere (bloco corrompido)"
+    lines.append(f"  CRC32 gravado: {block.checksum or 0:08x} — {status}")
+    shown = block.data[: args.bytes]
+    lines.extend(hex_dump(shown))
+    if len(block.data) > len(shown):
+        lines.append(f"  … mais {len(block.data) - len(shown)} B (use --bytes)")
+    return CommandResult.of(*lines)
+
+
+def _disk_search(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    found = context.simulator.security.search_blocks(args.texto)
+    if not found:
+        return CommandResult.of(f"{args.texto!r} não aparece em nenhum bloco do disco")
+    return CommandResult.of(
+        f"{args.texto!r} aparece em claro nos blocos: {block_ranges(found)}"
+    )
+
+
+def _configure_corrupt(parser: argparse.ArgumentParser) -> None:
+    _block_argument(parser)
+    parser.add_argument(
+        "--offset", type=non_negative_int_argument, default=0, help="byte (padrão: 0)"
+    )
+
+
+def _disk_corrupt(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    block = context.simulator.security.corrupt_block(args.bloco, args.offset)
+    return CommandResult.of(
+        f"bloco {block.index}: bit invertido no byte {args.offset}, sem atualizar o "
+        "CRC32 (simula corrupção acidental)"
+    )
+
+
+def _configure_tamper(parser: argparse.ArgumentParser) -> None:
+    _block_argument(parser)
+    parser.add_argument(
+        "texto",
+        nargs="?",
+        help="bytes a gravar (UTF-8), sem mudar o tamanho; omitido, inverte os "
+        "bits do byte em --offset",
+    )
+    parser.add_argument(
+        "--offset", type=non_negative_int_argument, default=0, help="byte (padrão: 0)"
+    )
+
+
+def _disk_tamper(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    block = context.simulator.security.tamper_block(args.bloco, args.offset, args.texto)
+    if args.texto is None:
+        change = f"bits do byte {args.offset} invertidos"
+    else:
+        size = len(args.texto.encode("utf-8"))
+        change = f"{size} B sobrescritos a partir do byte {args.offset}"
+    return CommandResult.of(
+        f"bloco {block.index}: {change} e CRC32 recalculado (simula adulteração "
+        "por fora do sistema de arquivos)"
+    )
+
+
+def _antivirus_scan(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    report = context.simulator.security.antivirus_scan()
+    lines = [
+        f"varredura concluída: {plural(report.files_scanned, 'arquivo', 'arquivos')}, "
+        f"{plural(report.blocks_checked, 'bloco verificado', 'blocos verificados')}"
+    ]
+    if report.clean:
+        lines.append("nenhum alerta: CRCs, hashes de referência e assinaturas conferem")
+        return CommandResult.of(*lines)
+    lines.append(f"{plural(len(report.alerts), 'alerta', 'alertas')}:")
+    for number, alert in enumerate(report.alerts, start=1):
+        lines.extend(
+            [
+                f"  {number}. [{alert.kind.value}] {alert.path} — "
+                f"{'bloco' if len(alert.blocks) == 1 else 'blocos'} "
+                f"{block_ranges(alert.blocks)}",
+                f"     {alert.detail}",
+                f"     ação recomendada: {alert.action}",
+            ]
+        )
+    return CommandResult.of(*lines)
+
+
+def register_protection(registry: CommandRegistry) -> None:
+    group = CommandGroup.SECURITY
+    for command in (
+        Command(
+            "encrypt_file",
+            group,
+            "cifra o arquivo com AES-GCM (dono ou admin)",
+            _encrypt_file,
+            _path_only,
+        ),
+        Command(
+            "decrypt_file",
+            group,
+            "volta a guardar o arquivo em claro (dono ou admin)",
+            _decrypt_file,
+            _path_only,
+        ),
+        Command(
+            "disk_inspect",
+            group,
+            "mostra os bytes brutos de um bloco (admin)",
+            _disk_inspect,
+            _configure_inspect,
+        ),
+        Command(
+            "disk_search",
+            group,
+            "procura um texto em claro nos blocos (admin)",
+            _disk_search,
+            _add_text,
+        ),
+        Command(
+            "disk_corrupt",
+            group,
+            "inverte um bit de um bloco, sem CRC (admin)",
+            _disk_corrupt,
+            _configure_corrupt,
+        ),
+        Command(
+            "disk_tamper",
+            group,
+            "sobrescreve bytes e recalcula o CRC (admin)",
+            _disk_tamper,
+            _configure_tamper,
+        ),
+        Command(
+            "antivirus_scan",
+            group,
+            "verifica CRC, hashes e assinaturas (admin)",
+            _antivirus_scan,
+        ),
+    ):
+        registry.register(command)
+
+
+def _add_text(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("texto")

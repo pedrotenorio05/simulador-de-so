@@ -19,12 +19,14 @@ envolvidos — é por esses eventos que a etapa de E/S vai observar o FS.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 from simulador_so.config import FileSystemConfig
 from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.errors import (
     AlreadyExists,
     AuthenticationRequired,
+    CorruptedBlock,
     DirectoryBusy,
     DirectoryNotEmpty,
     InvalidArgument,
@@ -43,7 +45,7 @@ from simulador_so.filesystem.allocation import (
     block_layout,
     build_strategy,
 )
-from simulador_so.filesystem.block_device import BlockDevice
+from simulador_so.filesystem.block_device import BlockDevice, BlockInfo
 from simulador_so.filesystem.diagnostics import (
     DiskReport,
     build_disk_report,
@@ -97,6 +99,9 @@ class FileInfo:
     owner: int = 0
     group: int = 0
     mode: int = 0o644
+    encrypted: bool = False
+    stored_size: int = 0
+    """Bytes gravados nos blocos (com a cifra, inclui nonce e etiqueta)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +142,7 @@ class TreeEntry:
     group: int = 0
     mode: int = 0o755
     denied: bool = False
+    encrypted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +181,26 @@ class FileSystemStatus:
     logical_bytes: int
 
 
+class ContentCipher(Protocol):
+    """Cifra autenticada usada para o conteúdo de arquivos cifrados.
+
+    Implementada por :class:`simulador_so.security.encryption.KeyStore`; o
+    FS só conhece esta interface, e as chaves nunca passam por ele.
+    """
+
+    overhead: int
+
+    def create_key(self, inode: int) -> None: ...
+
+    def forget(self, inode: int) -> None: ...
+
+    def clear(self) -> None: ...
+
+    def encrypt(self, inode: int, plaintext: bytes) -> bytes: ...
+
+    def decrypt(self, inode: int, blob: bytes) -> bytes: ...
+
+
 class FileSystemService:
     """Árvore de diretórios e arquivos sobre um disco de blocos simulado."""
 
@@ -184,10 +210,12 @@ class FileSystemService:
         events: EventBus,
         config: FileSystemConfig | None = None,
         credentials: CredentialsProvider | None = None,
+        cipher: ContentCipher | None = None,
     ) -> None:
         self._clock = clock
         self._events = events
         self._credentials: CredentialsProvider = credentials or (lambda: KERNEL)
+        self._cipher = cipher
         self._reset(config if config is not None else FileSystemConfig())
 
     def _reset(self, config: FileSystemConfig) -> None:
@@ -206,6 +234,8 @@ class FileSystemService:
         """
         self._require_admin(self._current(), "formatar o sistema de arquivos")
         self._reset(config)
+        if self._cipher is not None:
+            self._cipher.clear()
         self._publish(
             "formatted",
             block_size=config.block_size,
@@ -313,7 +343,7 @@ class FileSystemService:
                 continue
             assert isinstance(node, File)
             files += 1
-            logical += node.size
+            logical += node.logical_size
             synthetic += node.content_mode is ContentMode.SYNTHETIC
         return FileSystemStatus(
             directories=directories,
@@ -424,20 +454,21 @@ class FileSystemService:
         credentials = self._current()
         file = self._resolve_file(path, cwd, credentials)
         self._require(file, Permission.WRITE, credentials)
-        previous_size = file.size
-        file.extent = self._allocator.resize(
-            file.inode, file.extent, file.size, len(data)
-        )
-        file.size = len(data)
-        file.content_mode = ContentMode.STORED
-        self._write_blocks(file, data)
+        previous_size = file.logical_size
+        stored = self._seal(file, data) if file.encrypted else data
+        self._store_content(file, stored)
         file.metadata.modified_at = self._clock.now
         info = self._file_info(file, with_content=True)
         self._publish_file_event("file_written", info, previous_size=previous_size)
         return info, previous_size
 
     def read_file(self, path: str, *, cwd: Directory | None = None) -> FileInfo:
-        """Lê um arquivo a partir dos seus blocos e registra o evento de leitura."""
+        """Lê um arquivo a partir dos seus blocos e registra o evento de leitura.
+
+        Cada bloco é conferido com o próprio CRC32 (``CorruptedBlock`` se não
+        conferir) e, num arquivo cifrado, o conteúdo é decifrado e
+        autenticado (``DecryptionFailed`` se a etiqueta não conferir).
+        """
         credentials = self._current()
         file = self._resolve_file(path, cwd, credentials)
         self._require(file, Permission.READ, credentials)
@@ -454,9 +485,116 @@ class FileSystemService:
         info = self._file_info(file, with_content=False)
         self._allocator.release(file.inode, file.extent, file.size)
         file.extent = Extent()
+        if file.encrypted and self._cipher is not None:
+            self._cipher.forget(file.inode)  # crypto-shredding
         self._detach(file)
         self._publish_file_event("file_deleted", info)
         return info
+
+    # --- criptografia ---------------------------------------------------------
+
+    def encrypt_file(self, path: str, *, cwd: Directory | None = None) -> FileInfo:
+        """Passa a guardar o arquivo cifrado (dono ou administrador).
+
+        O conteúdo em claro é lido, cifrado e gravado de novo, realocando os
+        blocos para o tamanho do ciphertext. Se faltar espaço, nada muda.
+        """
+        cipher = self._require_cipher()
+        credentials = self._current()
+        file = self._resolve_file(path, cwd, credentials)
+        self._require_owner(file, credentials, "cifrar")
+        if file.encrypted:
+            raise InvalidArgument(f"{file.path} já está cifrado")
+        if file.content_mode is ContentMode.SYNTHETIC:
+            raise InvalidArgument(
+                f"{file.path} é sintético (sem conteúdo real); grave-o com "
+                "write_file antes de cifrar"
+            )
+        plaintext = self._read_content(file)
+        assert plaintext is not None
+        cipher.create_key(file.inode)
+        try:
+            blob = cipher.encrypt(file.inode, plaintext)
+            self._store_content(file, blob, overhead=cipher.overhead)
+        except Exception:
+            cipher.forget(file.inode)
+            raise
+        info = self._file_info(file, with_content=False)
+        self._publish_file_event("file_encrypted", info)
+        return info
+
+    def decrypt_file(self, path: str, *, cwd: Directory | None = None) -> FileInfo:
+        """Volta a guardar o arquivo em claro e descarta a chave."""
+        cipher = self._require_cipher()
+        credentials = self._current()
+        file = self._resolve_file(path, cwd, credentials)
+        self._require_owner(file, credentials, "decifrar")
+        if not file.encrypted:
+            raise InvalidArgument(f"{file.path} não está cifrado")
+        plaintext = self._read_content(file)
+        assert plaintext is not None
+        self._store_content(file, plaintext, overhead=0)
+        cipher.forget(file.inode)
+        info = self._file_info(file, with_content=False)
+        self._publish_file_event("file_decrypted", info)
+        return info
+
+    # --- blocos brutos (administração) ---------------------------------------
+
+    def inspect_block(self, index: int) -> BlockInfo:
+        """Conteúdo bruto de um bloco, como está no disco. Exige administrador."""
+        self._require_admin(self._current(), "inspecionar blocos brutos")
+        return self._device.info(index)
+
+    def search_blocks(self, needle: bytes) -> list[int]:
+        """Blocos cujo conteúdo bruto contém ``needle``. Exige administrador.
+
+        Procura também ocorrências que atravessam o limite entre dois blocos
+        consecutivos de um mesmo arquivo.
+        """
+        self._require_admin(self._current(), "inspecionar blocos brutos")
+        if not needle:
+            raise InvalidArgument("informe um texto não vazio")
+        found: set[int] = set()
+        for block in self._device.blocks():
+            if block.data is not None and needle in block.data:
+                found.add(block.index)
+        for file in iter_files(self._root):
+            blocks = self._allocator.data_blocks(file.extent, file.size)
+            raw = b"".join(self._device.read(b) or b"" for b in blocks)
+            start = raw.find(needle)
+            while start != -1:
+                found.update(_blocks_spanning(start, len(needle), blocks, self._device))
+                start = raw.find(needle, start + 1)
+        return sorted(found)
+
+    def corrupt_block(self, index: int, offset: int = 0) -> BlockInfo:
+        """Inverte um bit sem atualizar o CRC (corrupção acidental). Admin."""
+        self._require_admin(self._current(), "corromper blocos do disco")
+        self._device._flip_bit(index, offset)
+        self._publish("block_corrupted", block=index, offset=offset)
+        return self._device.info(index)
+
+    def tamper_block(
+        self, index: int, offset: int, data: bytes | None = None
+    ) -> BlockInfo:
+        """Sobrescreve bytes **e** recalcula o CRC (adulteração). Admin.
+
+        Sem ``data``, inverte todos os bits do byte em ``offset``: a mudança
+        é garantida, mesmo sem conhecer o conteúdo (útil em ciphertext).
+        """
+        self._require_admin(self._current(), "adulterar blocos do disco")
+        if data is None:
+            current = self._device.read(index) or b""
+            if not 0 <= offset < len(current):
+                raise InvalidArgument(
+                    f"byte {offset} fora dos {len(current)} bytes válidos do "
+                    f"bloco {index}"
+                )
+            data = bytes([current[offset] ^ 0xFF])
+        self._device._overwrite(index, offset, data)
+        self._publish("block_tampered", block=index, offset=offset, length=len(data))
+        return self._device.info(index)
 
     # --- permissões ----------------------------------------------------------
 
@@ -488,10 +626,33 @@ class FileSystemService:
         *,
         cwd: Directory | None = None,
     ) -> tuple[int, int]:
-        """Altera dono e/ou grupo; exige privilégio administrativo."""
+        """Altera dono e/ou grupo.
+
+        Mudar o dono exige privilégio administrativo. Mudar só o grupo é
+        permitido também ao dono, para um grupo do qual ele faça parte
+        (como no POSIX).
+        """
         credentials = self._current()
         node = self._resolver.resolve(path, cwd, self._traverse(credentials))
-        self._require_admin(credentials, f"alterar o dono de {node.path}")
+        if owner is not None or credentials.is_admin:
+            self._require_admin(credentials, f"alterar o dono de {node.path}")
+        elif group is not None:
+            if credentials.uid != node.owner:
+                self._deny(
+                    node,
+                    credentials,
+                    f"{credentials.name} não pode alterar o grupo de {node.path}: "
+                    "só o dono ou um administrador",
+                    permission="dono",
+                )
+            if group not in credentials.groups:
+                self._deny(
+                    node,
+                    credentials,
+                    f"{credentials.name} não pertence ao grupo de destino; o dono "
+                    "só pode escolher um grupo do qual faz parte",
+                    permission="grupo",
+                )
         previous = (node.owner, node.group)
         if owner is not None:
             node.owner = owner
@@ -588,14 +749,60 @@ class FileSystemService:
         if file.content_mode is ContentMode.SYNTHETIC:
             return None
         blocks = self._allocator.data_blocks(file.extent, file.size)
-        return b"".join(self._device.read(block) or b"" for block in blocks)
+        parts: list[bytes] = []
+        for block in blocks:
+            info = self._device.info(block)
+            if not info.checksum_ok:
+                raise CorruptedBlock(
+                    f"bloco {block} de {file.path} está corrompido: o CRC32 gravado "
+                    "não confere com os bytes (leitura recusada)"
+                )
+            parts.append(info.data or b"")
+        raw = b"".join(parts)
+        if file.encrypted:
+            return self._require_cipher().decrypt(file.inode, raw)
+        return raw
+
+    def _seal(self, file: File, data: bytes) -> bytes:
+        return self._require_cipher().encrypt(file.inode, data)
+
+    def _store_content(
+        self, file: File, stored: bytes, *, overhead: int | None = None
+    ) -> None:
+        """Realoca os blocos para ``stored`` e grava; se faltar espaço, nada muda."""
+        file.extent = self._allocator.resize(
+            file.inode, file.extent, file.size, len(stored)
+        )
+        file.size = len(stored)
+        if overhead is not None:
+            file.cipher_overhead = overhead
+        file.content_mode = ContentMode.STORED
+        self._write_blocks(file, stored)
+
+    def _require_cipher(self) -> ContentCipher:
+        if self._cipher is None:
+            raise InvalidArgument("criptografia indisponível neste sistema de arquivos")
+        return self._cipher
+
+    def _require_owner(
+        self, node: FileSystemNode, credentials: Credentials, action: str
+    ) -> None:
+        if credentials.is_admin or credentials.uid == node.owner:
+            return
+        self._deny(
+            node,
+            credentials,
+            f"{credentials.name} não pode {action} {node.path}: só o dono ou um "
+            "administrador",
+            permission="dono",
+        )
 
     def _file_info(self, file: File, *, with_content: bool) -> FileInfo:
         allocation = file_allocation(file, self._allocator)
         return FileInfo(
             path=file.path,
             inode=file.inode,
-            size=file.size,
+            size=file.logical_size,
             content=self._read_content(file) if with_content else None,
             content_mode=file.content_mode,
             data_blocks=allocation.data_blocks,
@@ -608,6 +815,8 @@ class FileSystemService:
             owner=file.owner,
             group=file.group,
             mode=file.mode,
+            encrypted=file.encrypted,
+            stored_size=file.size,
         )
 
     def _mkdir_parents(
@@ -737,6 +946,15 @@ def _walk(directory: Directory) -> list[FileSystemNode]:
     return nodes
 
 
+def _blocks_spanning(
+    start: int, length: int, blocks: tuple[int, ...], device: BlockDevice
+) -> set[int]:
+    """Blocos de um arquivo que contêm o trecho ``[start, start+length)``."""
+    size = device.block_size
+    first, last = start // size, (start + length - 1) // size
+    return {blocks[i] for i in range(first, min(last, len(blocks) - 1) + 1)}
+
+
 def _sort_key(node: FileSystemNode) -> tuple[str, str]:
     return (node.name.casefold(), node.name)
 
@@ -749,11 +967,12 @@ def _tree_entry(
             node.name,
             node.path,
             False,
-            node.size,
+            node.logical_size,
             (),
             node.owner,
             node.group,
             node.mode,
+            encrypted=node.encrypted,
         )
     assert isinstance(node, Directory)
     wanted = Permission.READ | Permission.EXECUTE
