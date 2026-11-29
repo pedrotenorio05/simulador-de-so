@@ -17,6 +17,7 @@ from simulador_so.config import FileSystemConfig, SimulatorConfig
 from simulador_so.domain.clock import SimulationClock
 from simulador_so.domain.events import EventBus
 from simulador_so.filesystem.service import FileSystemService
+from simulador_so.io.driver import DiskDriver
 from simulador_so.io.service import BlockDeviceInfo, IOService
 from simulador_so.io.storage import StorageLab
 from simulador_so.memory.service import MemoryService
@@ -60,7 +61,8 @@ def build_simulator(
     Sem argumentos, usa a configuração padrão, relógio em 0 ms, um gerador
     semeado com ``config.seed``, um sistema de arquivos vazio (só ``/``) sobre
     o disco descrito por ``config.filesystem``, o serviço de E/S, que observa
-    o FS pelos eventos, e a segurança, com a sessão autenticada como root.
+    o FS pelos eventos, a segurança, com a sessão autenticada como root, a
+    memória e os processos, ligados à memória e ao disco (pelo driver).
     """
     config = config if config is not None else SimulatorConfig()
     clock = clock if clock is not None else SimulationClock()
@@ -76,18 +78,28 @@ def build_simulator(
         device = filesystem.device
         return BlockDeviceInfo(device.total_blocks, device.block_size)
 
+    io = IOService(clock, events, config.io, block_device)
+    memory = MemoryService(events, config.memory)
+    processes = ProcessManager(
+        clock,
+        events,
+        config.process,
+        memory=memory,
+        io=io,
+        driver=DiskDriver(io, events, clock),
+    )
     return Simulator(
         config=config,
         clock=clock,
         rng=rng,
         events=events,
         filesystem=filesystem,
-        io=IOService(clock, events, config.io, block_device),
+        io=io,
         storage=StorageLab(events),
         security=SecurityService(
             clock, events, config.security, access, filesystem, keys
         ),
-        memory=MemoryService(events, config.memory),
-        processes=ProcessManager(clock, events, config.process),
+        memory=memory,
+        processes=processes,
         session=Session(filesystem),
     )

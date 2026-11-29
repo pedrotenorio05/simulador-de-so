@@ -47,6 +47,7 @@ from simulador_so.io.disk import HardDisk, swap_track, track_of_block
 from simulador_so.io.models import (
     Direction,
     DiskRequest,
+    MoveKind,
     Operation,
     ScheduleResult,
     SchedulingAlgorithm,
@@ -230,9 +231,52 @@ class IOService:
 
     def clear(self) -> int:
         """Descarta a fila sem atendê-la; devolve quantas requisições saíram."""
-        discarded = len(self._pending)
+        discarded = tuple(request.id for request in self._pending)
         self._pending.clear()
-        return discarded
+        if discarded:
+            self._events.publish(EVENT_SOURCE, "cleared", requests=discarded)
+        return len(discarded)
+
+    def serve_next(
+        self, algorithm: SchedulingAlgorithm | None = None
+    ) -> tuple[DiskRequest, int] | None:
+        """Atende só a próxima requisição que o algoritmo escolheria.
+
+        Move a cabeça até ela (passando pela borda, no SCAN e no C-SCAN, se o
+        algoritmo o fizer antes de atendê-la) e a retira da fila. Devolve a
+        requisição e o deslocamento, ou ``None`` com a fila vazia. Usado pelo
+        driver de disco da etapa 5, que atende uma requisição por vez.
+        """
+        if not self._pending:
+            return None
+        chosen = algorithm or self._config.algorithm
+        plan = self.preview(chosen)
+        distance = 0
+        direction = self._disk.direction
+        for movement in plan.movements:
+            distance += movement.distance
+            if movement.kind is MoveKind.LIMIT and chosen is SchedulingAlgorithm.SCAN:
+                direction = direction.opposite
+            if movement.request is not None:
+                request = movement.request
+                break
+        else:  # pragma: no cover - toda fila não vazia atende alguém
+            raise AssertionError("plano sem atendimento")
+        self._disk._finish(request.track, direction)
+        self._pending.remove(request)
+        self._events.publish(
+            EVENT_SOURCE,
+            "dispatched",
+            id=request.id,
+            track=request.track,
+            distance=distance,
+            algorithm=chosen.value,
+        )
+        return request, distance
+
+    def service_time(self, distance: int) -> int:
+        """Duração do atendimento, em ms, pelo modelo de tempo do disco."""
+        return -(-distance // self._config.tracks_per_ms) + self._config.transfer_ms
 
     def position_head(self, track: int, direction: Direction | None = None) -> None:
         self._disk.position_head(track, direction)
@@ -246,7 +290,7 @@ class IOService:
         if event.source != "fs":
             return
         if event.kind == "formatted":
-            self._pending.clear()
+            self.clear()
             return
         path = event.data.get("path")
         if event.kind == "compacted":

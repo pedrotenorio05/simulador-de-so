@@ -19,7 +19,7 @@ gerenciamento de memória e processos/concorrência.
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
-| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | 🔄 em andamento: ciclo de vida, prioridade + Round-Robin e métricas prontos; syscalls, memória e mutex a seguir |
+| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | 🔄 em andamento: escalonamento, métricas, syscalls com E/S e acesso à memória prontos; mutex a seguir |
 
 ## Requisitos
 
@@ -194,6 +194,7 @@ aceitação da etapa).
 | Comando | Descrição |
 |---|---|
 | `proc_create <nome> --burst N [--priority P] [--arrival T] [--kind normal\|critical]` | cria um processo com N ms de CPU, chegando T ms depois de agora |
+| `  … [--memory TAM] [--refs "0 1 2w"] [--syscall MS:read\|write:ALVO]…` | perfil: memória, páginas acessadas a cada ms de CPU (em ciclo) e E/S depois de MS ms de CPU, numa trilha (`120`) ou bloco (`b40`) |
 | `proc_list` | processos, estados e filas de pronto |
 | `proc_run [--ticks N \| --until T]` | avança a simulação e mostra os eventos; sem opção, até todos concluírem |
 | `proc_step` | avança um tick (1 ms) |
@@ -414,6 +415,7 @@ ao bloco:
 | formatar (`fs_format`) | descarta a fila, que se referia ao disco antigo |
 | page-out da memória (etapa 4) | gravação do slot de swap, de tamanho igual à página |
 | page-in da memória (etapa 4) | leitura do slot de swap |
+| syscall de um processo (etapa 5) | leitura ou gravação da trilha ou do bloco pedido |
 
 `mkdir`, `rmdir`, `delete` e `stat` só alteram ou leem metadados e não geram
 E/S. Cada requisição registra número, operação, trilha, bloco, tamanho,
@@ -897,6 +899,52 @@ legenda: # executando, . pronto, b bloqueado; CPU: PID ou - ociosa
 Não há envelhecimento (*aging*): um processo de prioridade baixa pode esperar
 indefinidamente enquanto chegarem processos mais prioritários (starvation).
 
+### Syscalls e E/S
+
+Uma syscall do perfil (`--syscall 2:read:120`) acontece quando o processo
+completa aquele tempo de CPU: ela submete uma requisição ao serviço de E/S
+(etapa 2) e leva o processo a BLOQUEADO, registrando o instante e o motivo
+(`E/S #3`).
+
+Quem decide **quando** a E/S termina é o **driver de disco**, a única fonte
+desse instante. A cada tick, com o disco livre, ele pega a próxima
+requisição da fila pelo algoritmo configurado (FCFS, SSTF, SCAN ou C-SCAN) e
+calcula a duração:
+
+```text
+duração = ⌈deslocamento da cabeça ÷ 20 trilhas por ms⌉ + 1 ms de transferência
+```
+
+No tick da conclusão, o processo volta a PRONTO, no fim da fila da sua
+prioridade. O disco atende uma requisição por vez; as demais esperam na fila,
+e é aí que o algoritmo faz diferença.
+
+```text
+t=2: P2 (backup) faz syscall de gravação (bloco 40, na trilha 7) → requisição #1; BLOQUEADO
+t=2: disco: inicia a requisição #1 (trilha 7, deslocamento de 7 trilhas): conclusão em 4 ms
+t=4: disco: requisição #1 concluída após 2 ms
+t=4: P2 (backup) desbloqueia (E/S #1 concluída)
+```
+
+Se a fila for atendida em lote com `io_schedule`, as requisições contam como
+concluídas naquele instante. Se for descartada (`io_clear`, `fs_format`), os
+processos que esperavam são liberados com a E/S marcada como descartada.
+Assim, ninguém fica bloqueado para sempre. Se nenhum processo puder progredir,
+a simulação para com `simulação travada`.
+
+### Memória
+
+- Um processo `normal` com `--memory` recebe, na criação, um espaço de
+  endereçamento paginado (etapa 4), com o próprio PID. A cada ms de CPU, ele
+  acessa a próxima página de `--refs`, em ciclo, pelo gerenciador de memória:
+  LRU, page faults e swap, com as requisições de swap indo para o disco.
+- Um processo `critical` com `--memory` recebe um segmento contíguo na região
+  reservada, chamado `P<pid>`, e não tem paginação.
+- A memória é liberada quando o processo conclui.
+- O PID de um processo nunca colide com um espaço criado à mão com
+  `mem_create`.
+- `proc_metrics` mostra acessos e page faults por processo.
+
 ### Métricas
 
 | Métrica | Definição |
@@ -978,6 +1026,7 @@ src/simulador_so/
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
 │   ├── scheduler.py      # FCFS, SSTF, SCAN e C-SCAN (funções puras)
 │   ├── service.py        # IOService: fila, histórico e assinatura dos eventos do FS e do swap
+│   ├── driver.py         # DiskDriver: atende uma requisição por vez, com tempo (etapa 5)
 │   ├── raid.py           # RaidArray: RAID 0/1/5, paridade XOR, falha e reconstrução
 │   ├── ssd.py            # SSD: páginas, apagamento, coleta de lixo e wear leveling
 │   └── storage.py        # StorageLab: o arranjo RAID e o SSD da sessão
@@ -1118,4 +1167,8 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
 - Processos:
   - não há envelhecimento de prioridade (*aging*) nem mudança de prioridade
     depois da criação;
-  - a preempção acontece só nas fronteiras de tick (1 ms).
+  - a preempção acontece só nas fronteiras de tick (1 ms);
+  - o page fault é tratado sem bloquear o processo: as requisições de swap
+    vão para a fila do disco, mas o processo continua executando;
+  - processos críticos não acessam páginas (a região reservada não é
+    paginada).

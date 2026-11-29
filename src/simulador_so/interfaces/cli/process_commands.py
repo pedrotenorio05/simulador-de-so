@@ -14,16 +14,19 @@ from simulador_so.interfaces.cli.commands import (
 from simulador_so.interfaces.cli.fs_commands import (
     non_negative_int_argument,
     positive_int_argument,
+    size_argument,
 )
+from simulador_so.interfaces.cli.memory_commands import reference_argument
 from simulador_so.interfaces.cli.process_renderer import (
+    render_created,
     render_gantt,
     render_metrics,
-    render_process,
     render_queues,
     render_table,
     render_trace,
 )
-from simulador_so.processes.models import ProcessKind
+from simulador_so.io.models import Operation
+from simulador_so.processes.models import PageReference, ProcessKind, Syscall
 
 
 def kind_argument(text: str) -> ProcessKind:
@@ -31,6 +34,46 @@ def kind_argument(text: str) -> ProcessKind:
         return ProcessKind.parse(text)
     except InvalidArgument as error:
         raise argparse.ArgumentTypeError(error.message) from None
+
+
+OPERATIONS = {
+    "read": Operation.READ,
+    "r": Operation.READ,
+    "leitura": Operation.READ,
+    "write": Operation.WRITE,
+    "w": Operation.WRITE,
+    "gravacao": Operation.WRITE,
+    "gravação": Operation.WRITE,
+}
+
+
+def syscall_argument(text: str) -> Syscall:
+    """``MS:OPERAÇÃO:ALVO``: depois de MS ms de CPU, lê ou grava a trilha ALVO
+    (``120``) ou o bloco do FS (``b40``). Ex.: ``3:read:120``, ``5:write:b40``."""
+    parts = text.split(":")
+    usage = "use MS:read|write:TRILHA ou MS:read|write:bBLOCO (ex.: 3:read:120)"
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError(f"syscall inválida: {text!r}; {usage}")
+    at_text, operation_text, target = (part.strip() for part in parts)
+    operation = OPERATIONS.get(operation_text.lower())
+    block = target[1:] if target[:1].lower() == "b" else None
+    number = block if block is not None else target
+    if not at_text.isdigit() or operation is None or not number.isdigit():
+        raise argparse.ArgumentTypeError(f"syscall inválida: {text!r}; {usage}")
+    if block is not None:
+        return Syscall(int(at_text), operation, block=int(number))
+    return Syscall(int(at_text), operation, track=int(number))
+
+
+def refs_argument(text: str) -> tuple[PageReference, ...]:
+    """Sequência de páginas, ciclada a cada ms de CPU: ``"0 1 2w 0"``."""
+    refs = []
+    for token in text.replace(",", " ").split():
+        page, write = reference_argument(token)
+        refs.append(PageReference(page, write))
+    if not refs:
+        raise argparse.ArgumentTypeError("informe ao menos uma página")
+    return tuple(refs)
 
 
 def switch_argument(text: str) -> bool:
@@ -60,6 +103,24 @@ def _configure_create(parser: argparse.ArgumentParser) -> None:
         help="chegada, em ms a partir de agora (padrão: 0)",
     )
     parser.add_argument(
+        "--memory",
+        type=size_argument,
+        help="memória (normal: espaço paginado; critical: região reservada)",
+    )
+    parser.add_argument(
+        "--refs",
+        type=refs_argument,
+        default=(),
+        help='páginas acessadas a cada ms de CPU, em ciclo (ex.: "0 1 2w 0")',
+    )
+    parser.add_argument(
+        "--syscall",
+        type=syscall_argument,
+        action="append",
+        default=[],
+        help="E/S depois de MS ms de CPU: MS:read|write:TRILHA ou :bBLOCO; repetível",
+    )
+    parser.add_argument(
         "--kind",
         type=kind_argument,
         default=ProcessKind.NORMAL,
@@ -74,8 +135,11 @@ def _proc_create(context: CommandContext, args: argparse.Namespace) -> CommandRe
         priority=args.priority,
         kind=args.kind,
         arrival=args.arrival,
+        memory=args.memory,
+        refs=args.refs,
+        syscalls=args.syscall,
     )
-    return CommandResult.of(f"processo criado: {render_process(info)}")
+    return CommandResult.of(*render_created(info))
 
 
 def _proc_list(context: CommandContext, args: argparse.Namespace) -> CommandResult:

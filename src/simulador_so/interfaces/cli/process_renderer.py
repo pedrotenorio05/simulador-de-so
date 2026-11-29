@@ -1,6 +1,6 @@
 """Apresentação dos processos (etapa 5)."""
 
-from simulador_so.interfaces.cli.fs_renderer import percent
+from simulador_so.interfaces.cli.fs_renderer import percent, render_size
 from simulador_so.processes.models import ProcessState
 from simulador_so.processes.service import (
     ProcessInfo,
@@ -23,6 +23,30 @@ def render_process(info: ProcessInfo) -> str:
         f"P{info.pid} ({info.name}): {info.kind.value}, prioridade {info.priority}, "
         f"chegada em {info.arrival} ms, burst {info.burst} ms"
     )
+
+
+def render_created(info: ProcessInfo) -> list[str]:
+    lines = [f"processo criado: {render_process(info)}"]
+    if info.segment is not None:
+        lines.append(
+            f"  memória: segmento {info.segment} de {render_size(info.memory or 0)} "
+            "na região reservada (contíguo, sem paginação)"
+        )
+    elif info.memory is not None:
+        lines.append(
+            f"  memória: espaço paginado de {render_size(info.memory)} (PID {info.pid})"
+        )
+    if info.refs:
+        lines.append(
+            "  referências por ms de CPU, em ciclo: "
+            + " ".join(str(ref) for ref in info.refs)
+        )
+    for syscall in info.syscalls:
+        lines.append(
+            f"  syscall depois de {syscall.at} ms de CPU: {syscall.operation.value} "
+            f"({syscall.target()})"
+        )
+    return lines
 
 
 def render_table(processes: tuple[ProcessInfo, ...], now: int) -> list[str]:
@@ -102,15 +126,20 @@ def _pid_char(pid: int | None) -> str:
 def render_metrics(metrics: SystemMetrics) -> list[str]:
     if not metrics.processes:
         return ["nenhum processo"]
-    lines = [
+    memory = any(m.accesses for m in metrics.processes)
+    header = (
         "  PID  nome          chegada  conclusão  TAT  espera  resposta  CPU  bloqueado"
-    ]
+    )
+    lines = [header + ("  acessos  faults" if memory else "")]
     for m in metrics.processes:
-        lines.append(
+        row = (
             f"  {m.pid:>3}  {m.name[:12]:<12}  {m.arrival:>7}  "
             f"{_opt(m.finished_at):>9}  {_opt(m.turnaround):>3}  {m.waiting:>6}  "
             f"{_opt(m.response):>8}  {m.cpu_time:>3}  {m.blocked:>9}"
         )
+        if memory:
+            row += f"  {m.accesses:>7}  {m.faults:>6}"
+        lines.append(row)
     averages = [
         (label, metrics.average(attribute))
         for label, attribute in (

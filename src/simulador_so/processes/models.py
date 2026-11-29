@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from simulador_so.domain.errors import InvalidArgument, InvalidTransition
+from simulador_so.io.models import Operation
 
 
 class ProcessState(Enum):
@@ -59,6 +60,32 @@ class ProcessKind(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class Syscall:
+    """Pedido de E/S feito depois de ``at`` ms de CPU consumidos.
+
+    O alvo é uma trilha do HDD (``track``) ou um bloco do sistema de arquivos
+    (``block``), que o serviço de E/S traduz para a trilha.
+    """
+
+    at: int
+    operation: Operation
+    track: int | None = None
+    block: int | None = None
+
+    def target(self) -> str:
+        return f"trilha {self.track}" if self.block is None else f"bloco {self.block}"
+
+
+@dataclass(frozen=True, slots=True)
+class PageReference:
+    page: int
+    write: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.page}{'w' if self.write else ''}"
+
+
+@dataclass(frozen=True, slots=True)
 class StateInterval:
     """O processo ficou em ``state`` durante ``[start, end)``."""
 
@@ -88,6 +115,12 @@ class Process:
     first_run: int | None = None
     finished_at: int | None = None
     block_reason: str | None = None
+    memory: int | None = None
+    refs: tuple[PageReference, ...] = ()
+    syscalls: tuple[Syscall, ...] = ()
+    segment: str | None = None
+    accesses: int = 0
+    faults: int = 0
     intervals: list[StateInterval] = field(default_factory=list)
     _since: int = 0
 

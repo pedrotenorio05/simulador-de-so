@@ -111,18 +111,25 @@ class IOConfig:
     - ``tracks``: número de trilhas (0 a ``tracks - 1``); padrão 200, como nos
       exemplos clássicos de escalonamento.
     - ``initial_head`` e ``direction``: posição e sentido iniciais da cabeça.
-    - ``algorithm``: escalonador usado quando nenhum é indicado.
+    - ``algorithm``: escalonador usado quando nenhum é indicado;
+    - ``tracks_per_ms`` e ``transfer_ms``: modelo de tempo usado quando os
+      processos esperam pela E/S (etapa 5). Atender uma requisição leva
+      ``⌈deslocamento / tracks_per_ms⌉ + transfer_ms`` ms.
     """
 
     tracks: int = 200
     initial_head: int = 0
     direction: Direction = Direction.UP
     algorithm: SchedulingAlgorithm = SchedulingAlgorithm.FCFS
+    tracks_per_ms: int = 20
+    transfer_ms: int = 1
 
     def __post_init__(self) -> None:
         with _configuration_errors():
             require_positive_int(self.tracks, "número de trilhas")
             require_non_negative_int(self.initial_head, "posição inicial da cabeça")
+            require_positive_int(self.tracks_per_ms, "trilhas por ms")
+            require_non_negative_int(self.transfer_ms, "tempo de transferência")
         if self.tracks > MAX_TRACKS:
             raise ConfigurationError(f"número de trilhas acima de {MAX_TRACKS}")
         if self.initial_head >= self.tracks:

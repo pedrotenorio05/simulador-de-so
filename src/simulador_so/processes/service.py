@@ -24,11 +24,30 @@ Convenções:
   conclusão (ou até agora, se ainda há processos ativos);
 - empates (mesma chegada, mesma prioridade) são resolvidos pelo PID.
 
+Integração com as outras etapas (§9):
+
+- **memória**: um processo ``normal`` com ``memory`` recebe um espaço de
+  endereçamento paginado (etapa 4) na criação; a cada ms de CPU ele acessa a
+  próxima página da sua sequência de referências, pelo gerenciador de
+  memória (LRU, page faults e swap). Um processo ``critical`` com ``memory``
+  recebe um segmento contíguo na região reservada e não tem paginação. A
+  memória é liberada na conclusão. O tratamento do page fault não bloqueia o
+  processo: as requisições de swap vão para a fila do disco, mas o processo
+  segue executando (simplificação);
+- **E/S**: uma syscall, depois de ``at`` ms de CPU, submete uma requisição ao
+  serviço de E/S e leva o processo a BLOQUEADO. O driver de disco
+  (:class:`~simulador_so.io.driver.DiskDriver`) atende a fila uma requisição
+  por vez; a conclusão dele, e só ela, devolve o processo a PRONTO.
+
+Se nenhum processo pode progredir (todos bloqueados, sem E/S pendente nem
+chegadas futuras), a execução para com :class:`SimulationStalled`.
+
 Não há envelhecimento (*aging*): um processo de prioridade baixa pode esperar
 indefinidamente enquanto houver processos mais prioritários (*starvation*).
 """
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from simulador_so.config import (
@@ -38,17 +57,27 @@ from simulador_so.config import (
     ProcessConfig,
 )
 from simulador_so.domain.clock import SimulationClock
-from simulador_so.domain.errors import InvalidArgument, UnknownProcess
+from simulador_so.domain.errors import (
+    InvalidArgument,
+    SimulationStalled,
+    UnknownProcess,
+)
 from simulador_so.domain.events import EventBus
 from simulador_so.domain.validation import (
     require_non_negative_int,
     require_positive_int,
 )
+from simulador_so.io.driver import DiskDriver
+from simulador_so.io.service import IOService
+from simulador_so.memory.paging import AccessResult
+from simulador_so.memory.service import MemoryService
 from simulador_so.processes.models import (
+    PageReference,
     Process,
     ProcessKind,
     ProcessState,
     StateInterval,
+    Syscall,
 )
 
 EVENT_SOURCE = "process"
@@ -79,6 +108,10 @@ class ProcessInfo:
     finished_at: int | None
     block_reason: str | None
     intervals: tuple[StateInterval, ...]
+    memory: int | None = None
+    refs: tuple[PageReference, ...] = ()
+    syscalls: tuple[Syscall, ...] = ()
+    segment: str | None = None
 
     @property
     def remaining(self) -> int:
@@ -96,6 +129,8 @@ class ProcessMetrics:
     response: int | None
     cpu_time: int
     blocked: int
+    accesses: int = 0
+    faults: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,10 +170,21 @@ class SystemMetrics:
 
 class ProcessManager:
     def __init__(
-        self, clock: SimulationClock, events: EventBus, config: ProcessConfig
+        self,
+        clock: SimulationClock,
+        events: EventBus,
+        config: ProcessConfig,
+        *,
+        memory: MemoryService | None = None,
+        io: IOService | None = None,
+        driver: DiskDriver | None = None,
     ) -> None:
         self._clock = clock
         self._events = events
+        self._memory = memory
+        self._io = io
+        self._driver = driver
+        self._waiting: dict[int, int] = {}  # requisição de E/S → PID que espera
         self._quantum = config.quantum
         self._preemption = config.preemption
         self._processes: dict[int, Process] = {}
@@ -212,6 +258,8 @@ class ProcessManager:
                     None if p.first_run is None else p.first_run - p.arrival,
                     p.time_in(ProcessState.RUNNING, now),
                     p.time_in(ProcessState.BLOCKED, now),
+                    p.accesses,
+                    p.faults,
                 )
             )
         start = min((p.arrival for p in self._processes.values()), default=None)
@@ -261,8 +309,15 @@ class ProcessManager:
         priority: int = 3,
         kind: ProcessKind = ProcessKind.NORMAL,
         arrival: int = 0,
+        memory: int | None = None,
+        refs: Sequence[PageReference] = (),
+        syscalls: Sequence[Syscall] = (),
     ) -> ProcessInfo:
-        """Cria um processo que chega ``arrival`` ms depois de agora."""
+        """Cria um processo que chega ``arrival`` ms depois de agora.
+
+        Valida tudo antes de reservar memória; se a reserva falhar, o processo
+        não é criado.
+        """
         if not name or len(name) > MAX_NAME_LENGTH or not name.isprintable():
             raise InvalidArgument(
                 f"nome de processo inválido: {name!r} (1 a {MAX_NAME_LENGTH} "
@@ -280,16 +335,24 @@ class ProcessManager:
         require_non_negative_int(arrival, "chegada")
         if arrival > MAX_ARRIVAL:
             raise InvalidArgument(f"chegada acima de {MAX_ARRIVAL} ms")
+        refs, syscalls = tuple(refs), tuple(sorted(syscalls, key=lambda s: s.at))
+        self._validate_profile(kind, burst, memory, refs, syscalls)
+        pid = self._free_pid()
+        segment = self._allocate_memory(pid, kind, memory)
         process = Process(
-            pid=self._next_pid,
+            pid=pid,
             name=name,
             priority=priority,
             kind=kind,
             arrival=self.now + arrival,
             burst=burst,
             created_at=self.now,
+            memory=memory,
+            refs=refs,
+            syscalls=syscalls,
+            segment=segment,
         )
-        self._next_pid += 1
+        self._next_pid = pid + 1
         self._processes[process.pid] = process
         self._publish(
             "created",
@@ -332,6 +395,8 @@ class ProcessManager:
                 break
             if ticks is None and until is None and not self.active():
                 break
+            if ticks is None and until is None:
+                self._check_stalled()
             if executed >= MAX_RUN_TICKS:
                 raise InvalidArgument(
                     f"limite de {MAX_RUN_TICKS} ticks por execução atingido"
@@ -359,23 +424,84 @@ class ProcessManager:
         else:
             self._close_idle()
             process = self._processes[running]
+            self._on_cpu_tick(process, t)  # pode falhar (ex.: swap cheio) sem efeito
             process.cpu_used += 1
             process.quantum_used += 1
             self._cpu.append((t, running))
-            self._on_cpu_tick(process, t)
         self._clock.advance(1)
         if running is not None and self._running == running:
             self._after_tick(self._processes[running], t + 1)
 
     def _before_tick(self, t: int) -> None:
-        """Gancho para eventos externos no início do tick (ex.: fim de E/S)."""
+        """Conclusões e despachos do disco no início do tick."""
+        if self._driver is None:
+            return
+        completions, dispatched = self._driver.tick(t)
+        for completion in completions:
+            pid = self._waiting.pop(completion.request_id, None)
+            if pid is None:
+                continue
+            self._log(
+                t,
+                None,
+                f"disco: requisição #{completion.request_id} {completion.detail}",
+            )
+            process = self._processes[pid]
+            reason = (
+                f"E/S #{completion.request_id} concluída"
+                if completion.ok
+                else f"E/S #{completion.request_id} descartada, sem dados"
+            )
+            self._unblock(process, t, reason)
+        if dispatched is not None and dispatched.request.id in self._waiting:
+            self._log(
+                t,
+                self._waiting[dispatched.request.id],
+                f"disco: inicia a requisição #{dispatched.request.id} (trilha "
+                f"{dispatched.request.track}, deslocamento de {dispatched.distance} "
+                f"trilhas): conclusão em {dispatched.completes_at} ms",
+            )
 
     def _on_cpu_tick(self, process: Process, t: int) -> None:
-        """Gancho chamado a cada ms de CPU consumido (ex.: acesso à memória)."""
+        """Acesso à memória do ms de CPU que começa em ``t``."""
+        if not process.refs or self._memory is None:
+            return
+        paging = self._memory.paging
+        ref = process.refs[process.cpu_used % len(process.refs)]
+        result = paging.access(
+            process.pid, ref.page * paging.page_size, write=ref.write
+        )
+        process.accesses += 1
+        if result.fault:
+            process.faults += 1
+        self._log(t, process.pid, describe_memory_access(result))
 
     def _after_cpu_tick(self, process: Process, now: int) -> bool:
-        """Gancho no fim do tick; devolve ``True`` se o processo bloqueou."""
-        return False
+        """Syscall marcada para este ponto do burst: submete a E/S e bloqueia."""
+        syscall = next((s for s in process.syscalls if s.at == process.cpu_used), None)
+        if syscall is None or self._io is None:
+            return False
+        request = self._io.submit(
+            syscall.operation,
+            track=syscall.track,
+            block=syscall.block,
+            origin=f"P{process.pid} ({process.name}): syscall",
+        )
+        self._waiting[request.id] = process.pid
+        self._block(process, now, f"E/S #{request.id}")
+        where = (
+            f"trilha {request.track}"
+            if syscall.block is None
+            else f"bloco {syscall.block}, na trilha {request.track}"
+        )
+        self._log(
+            now,
+            process.pid,
+            f"{_label(process)} faz syscall de {syscall.operation.value} "
+            f"({where}) → requisição #{request.id}; BLOQUEADO",
+        )
+        self._publish("blocked", pid=process.pid, reason="io", request=request.id)
+        return True
 
     def _admit_arrivals(self, t: int) -> None:
         for process in sorted(self._processes.values(), key=lambda p: p.pid):
@@ -455,7 +581,19 @@ class ProcessManager:
             )
 
     def _on_finished(self, process: Process, now: int) -> None:
-        """Gancho chamado quando um processo conclui (ex.: liberar memória)."""
+        """Libera a memória do processo concluído."""
+        if self._memory is None:
+            return
+        if process.segment is not None:
+            self._memory.release(process.segment)
+            self._log(now, process.pid, f"segmento {process.segment} liberado")
+        elif process.memory is not None:
+            info = self._memory.paging.destroy(process.pid)
+            self._log(
+                now,
+                process.pid,
+                f"espaço de endereçamento liberado ({info.resident} moldura(s))",
+            )
 
     def _requeue(self, process: Process, now: int) -> None:
         process.move(ProcessState.READY, now)
@@ -476,6 +614,90 @@ class ProcessManager:
         self._ready[process.priority].append(process.pid)
         self._log(now, process.pid, f"{_label(process)} desbloqueia ({reason})")
         self._publish("unblocked", pid=process.pid)
+
+    # --- perfil e memória -----------------------------------------------------
+
+    def _validate_profile(
+        self,
+        kind: ProcessKind,
+        burst: int,
+        memory: int | None,
+        refs: tuple[PageReference, ...],
+        syscalls: tuple[Syscall, ...],
+    ) -> None:
+        if memory is not None:
+            require_positive_int(memory, "memória")
+            if self._memory is None:
+                raise InvalidArgument("este simulador não tem gerenciador de memória")
+        if refs:
+            if kind is ProcessKind.CRITICAL:
+                raise InvalidArgument(
+                    "processos críticos usam a região reservada contígua, sem "
+                    "paginação: não aceitam referências a páginas"
+                )
+            if memory is None:
+                raise InvalidArgument("referências a páginas exigem --memory")
+            assert self._memory is not None
+            pages = -(-memory // self._memory.paging.page_size)
+            for ref in refs:
+                if not 0 <= ref.page < pages:
+                    raise InvalidArgument(
+                        f"página {ref.page} fora do espaço do processo "
+                        f"(0 a {pages - 1})"
+                    )
+        seen: set[int] = set()
+        for syscall in syscalls:
+            if not 1 <= syscall.at < burst:
+                raise InvalidArgument(
+                    f"syscall em {syscall.at} ms de CPU: deve ficar entre 1 e "
+                    f"{burst - 1} (antes do fim do burst)"
+                )
+            if syscall.at in seen:
+                raise InvalidArgument(f"duas syscalls em {syscall.at} ms de CPU")
+            seen.add(syscall.at)
+            if (syscall.track is None) == (syscall.block is None):
+                raise InvalidArgument("cada syscall precisa de uma trilha ou um bloco")
+            if self._io is None:
+                raise InvalidArgument("este simulador não tem serviço de E/S")
+            if syscall.track is not None:
+                self._io.disk.validate_track(syscall.track)
+
+    def _free_pid(self) -> int:
+        """Próximo PID livre, sem colidir com espaços criados por ``mem_create``."""
+        pid = self._next_pid
+        if self._memory is not None:
+            taken = set(self._memory.paging.pids())
+            names = {segment.name for segment in self._memory.region.segments}
+            while pid in taken or f"P{pid}" in names:
+                pid += 1
+        return pid
+
+    def _allocate_memory(
+        self, pid: int, kind: ProcessKind, memory: int | None
+    ) -> str | None:
+        if memory is None or self._memory is None:
+            return None
+        if kind is ProcessKind.CRITICAL:
+            return self._memory.reserve(f"P{pid}", memory).name
+        self._memory.paging.create(pid, memory)
+        return None
+
+    def _check_stalled(self) -> None:
+        if self._running is not None or any(self._ready.values()):
+            return
+        if any(p.state is ProcessState.NEW for p in self._processes.values()):
+            return
+        if self._driver is not None and self._driver.busy():
+            return
+        blocked = [
+            p for p in self._processes.values() if p.state is ProcessState.BLOCKED
+        ]
+        if blocked:
+            detail = ", ".join(f"P{p.pid} ({p.block_reason})" for p in blocked)
+            raise SimulationStalled(
+                f"nenhum processo pode progredir em {self.now} ms: bloqueados "
+                f"sem nada que os libere: {detail}"
+            )
 
     # --- auxiliares ---------------------------------------------------------------
 
@@ -516,6 +738,10 @@ class ProcessManager:
             p.finished_at,
             p.block_reason,
             p.intervals_until(self.now),
+            p.memory,
+            p.refs,
+            p.syscalls,
+            p.segment,
         )
 
     def _log(self, time: int, pid: int | None, text: str) -> None:
@@ -523,6 +749,22 @@ class ProcessManager:
 
     def _publish(self, kind: str, **data: object) -> None:
         self._events.publish(EVENT_SOURCE, kind, **data)
+
+
+def describe_memory_access(result: AccessResult) -> str:
+    t = result.translation
+    kind = "escrita" if result.write else "leitura"
+    head = f"P{t.pid} acessa a página {t.page} ({kind})"
+    if not result.fault:
+        return f"{head}: acerto, moldura {t.frame}"
+    details = [f"page fault → moldura {t.frame}"]
+    eviction = result.eviction
+    if eviction is not None:
+        saved = ", gravada no swap" if eviction.saved_to_swap else ""
+        details.append(f"vítima: PID {eviction.pid}, página {eviction.page}{saved}")
+    if result.loaded_from_swap is not None:
+        details.append(f"lida do swap, slot {result.loaded_from_swap}")
+    return f"{head}: " + "; ".join(details)
 
 
 def _label(process: Process) -> str:

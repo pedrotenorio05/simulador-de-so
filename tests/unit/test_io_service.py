@@ -150,7 +150,10 @@ def test_schedule_serves_everything_and_moves_the_head() -> None:
     assert (io.disk.head, io.disk.direction) == (183, Direction.UP)
     status = io.status()
     assert (status.batches, status.served, status.total_distance) == (1, 5, 208)
-    assert simulator.events.history[-1].name == "io/scheduled"
+    names = [event.name for event in simulator.events.history[-6:]]
+    # o lote e, em seguida, a conclusão de cada requisição (anunciada pelo
+    # driver de disco, para quem espera por ela)
+    assert names == ["io/scheduled"] + ["io/request_completed"] * 5
 
 
 def test_scan_leaves_the_head_reversed() -> None:
