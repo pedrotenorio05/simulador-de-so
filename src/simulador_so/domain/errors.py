@@ -182,3 +182,32 @@ class CorruptedBlock(SecurityError):
     """Um bloco lido não confere com a própria soma de verificação (CRC32)."""
 
     code = "bloco_corrompido"
+
+
+# --- Memória --------------------------------------------------------------------
+
+
+class MemoryFault(SimulatorError):
+    """Base das falhas do gerenciador de memória."""
+
+    code = "erro_memoria"
+
+
+class InsufficientContiguousMemory(MemoryFault):
+    """Não há intervalo livre contíguo do tamanho pedido na região reservada.
+
+    Pode ocorrer mesmo com memória livre total suficiente: é a fragmentação
+    externa.
+    """
+
+    code = "memoria_contigua_insuficiente"
+
+
+class SegmentNotFound(MemoryFault):
+    code = "segmento_inexistente"
+
+
+class FixedSegment(MemoryFault):
+    """Operação não permitida sobre um segmento fixo (ex.: o núcleo)."""
+
+    code = "segmento_fixo"

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from simulador_so.domain.errors import ConfigurationError, InvalidArgument
-from simulador_so.domain.units import KIB, format_bytes
+from simulador_so.domain.units import KIB, MIB, format_bytes
 from simulador_so.domain.validation import (
     require_int,
     require_non_negative_int,
@@ -165,6 +165,110 @@ class SecurityConfig:
             )
 
 
+class FitStrategy(Enum):
+    """Escolha do intervalo livre na região reservada contígua."""
+
+    FIRST_FIT = "first-fit"
+    BEST_FIT = "best-fit"
+
+    @classmethod
+    def parse(cls, text: str) -> "FitStrategy":
+        normalized = text.strip().lower().replace("_", "-")
+        for strategy in cls:
+            if strategy.value == normalized:
+                return strategy
+        options = ", ".join(s.value for s in cls)
+        raise InvalidArgument(f"estratégia desconhecida: {text!r} (opções: {options})")
+
+
+MIN_PAGE_SIZE = 256
+MAX_RAM_SIZE = 64 * MIB
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryConfig:
+    """Layout da RAM simulada no modelo híbrido (§7.1).
+
+    A RAM tem duas regiões que não se sobrepõem:
+
+    - **reservada**, contígua, em ``[reserved_start, reserved_start +
+      reserved_size)``. O núcleo ocupa os primeiros ``kernel_size`` bytes
+      dela, fixo; o resto atende processos críticos;
+    - **dinâmica**, com ``frame_count`` molduras de ``page_size`` bytes a
+      partir de ``frames_start`` (alinhado à página).
+
+    O padrão é uma RAM pequena (32 KiB) de propósito: com só quatro
+    molduras, a substituição de páginas aparece já nos primeiros exemplos.
+    """
+
+    ram_size: int = 32 * KIB
+    reserved_start: int = 0
+    reserved_size: int = 16 * KIB
+    kernel_size: int = 4 * KIB
+    page_size: int = 4 * KIB
+    frames_start: int = 16 * KIB
+    frame_count: int = 4
+    swap_slots: int = 64
+    fit: FitStrategy = FitStrategy.FIRST_FIT
+
+    def __post_init__(self) -> None:
+        with _configuration_errors():
+            for value, name in (
+                (self.ram_size, "tamanho da RAM"),
+                (self.reserved_size, "tamanho da região reservada"),
+                (self.page_size, "tamanho de página"),
+                (self.frame_count, "número de molduras"),
+            ):
+                require_positive_int(value, name)
+            for value, name in (
+                (self.reserved_start, "início da região reservada"),
+                (self.kernel_size, "tamanho do núcleo"),
+                (self.frames_start, "início das molduras"),
+                (self.swap_slots, "número de slots de swap"),
+            ):
+                require_non_negative_int(value, name)
+        if self.ram_size > MAX_RAM_SIZE:
+            raise ConfigurationError(f"RAM acima de {MAX_RAM_SIZE // MIB} MiB")
+        page = self.page_size
+        if page < MIN_PAGE_SIZE or page & (page - 1):
+            raise ConfigurationError(
+                "tamanho de página deve ser potência de 2, a partir de "
+                f"{MIN_PAGE_SIZE} B"
+            )
+        if self.frames_start % page:
+            raise ConfigurationError(
+                "o início das molduras precisa estar alinhado ao tamanho de página"
+            )
+        reserved_end = self.reserved_start + self.reserved_size
+        frames_end = self.frames_start + self.frame_count * page
+        if reserved_end > self.ram_size:
+            raise ConfigurationError("a região reservada ultrapassa o fim da RAM")
+        if frames_end > self.ram_size:
+            raise ConfigurationError("as molduras ultrapassam o fim da RAM")
+        if self.reserved_start < frames_end and self.frames_start < reserved_end:
+            raise ConfigurationError(
+                "a região reservada e as molduras dinâmicas se sobrepõem"
+            )
+        if self.kernel_size > self.reserved_size:
+            raise ConfigurationError("o núcleo não cabe na região reservada")
+        if not isinstance(self.fit, FitStrategy):
+            raise ConfigurationError(f"estratégia de alocação inválida: {self.fit!r}")
+
+    @property
+    def reserved_end(self) -> int:
+        return self.reserved_start + self.reserved_size
+
+    @property
+    def frames_end(self) -> int:
+        return self.frames_start + self.frame_count * self.page_size
+
+    @property
+    def first_frame(self) -> int:
+        """Número da primeira moldura dinâmica (molduras são numeradas pela
+        posição física: moldura ``n`` começa no endereço ``n × página``)."""
+        return self.frames_start // self.page_size
+
+
 @dataclass(frozen=True, slots=True)
 class SimulatorConfig:
     """Parâmetros globais da simulação.
@@ -178,6 +282,7 @@ class SimulatorConfig:
     filesystem: FileSystemConfig = field(default_factory=FileSystemConfig)
     io: IOConfig = field(default_factory=IOConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     def __post_init__(self) -> None:
         with _configuration_errors():
@@ -188,3 +293,5 @@ class SimulatorConfig:
             raise ConfigurationError("configuração de E/S inválida")
         if not isinstance(self.security, SecurityConfig):
             raise ConfigurationError("configuração de segurança inválida")
+        if not isinstance(self.memory, MemoryConfig):
+            raise ConfigurationError("configuração de memória inválida")

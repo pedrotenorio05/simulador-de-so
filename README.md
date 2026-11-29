@@ -18,7 +18,7 @@ gerenciamento de memória e processos/concorrência.
 | 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
-| 4 — Memória | região reservada, paginação, page fault, swap, LRU | ⏳ planejada |
+| 4 — Memória | região reservada, paginação, page fault, swap, LRU | 🔄 em andamento: modelo híbrido e região reservada prontos; paginação a seguir |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ⏳ planejada |
 
 ## Requisitos
@@ -163,6 +163,16 @@ Exemplos completos: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt)
 Exemplo completo: [`etapa3_seguranca.txt`](tests/acceptance/scenarios/etapa3_seguranca.txt)
 (usuários, matriz rwx, negações, criptografia e antivírus; cobre os itens
 de aceitação da etapa).
+
+**Etapa 4 — Memória**
+
+| Comando | Descrição |
+|---|---|
+| `mem_status` | mapa da RAM (região reservada e molduras) e estado da região reservada |
+| `mem_reserve <nome> <tamanho> [--fixed]` | reserva um intervalo contíguo na região reservada; `--fixed` impede que a compactação o mova |
+| `mem_release <nome>` | libera um segmento (o núcleo não pode ser liberado) |
+| `mem_compact` | compacta a região reservada, movendo só os segmentos realocáveis |
+| `mem_fit <first-fit\|best-fit>` | escolhe como a região reservada procura um intervalo livre |
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -665,6 +675,62 @@ sistema de arquivos, elevações ao modo núcleo, cifragens, inspeções e
 alterações simuladas de blocos, varreduras e cada alerta do antivírus. Só administradores podem
 consultá-lo.
 
+## Memória (etapa 4)
+
+### Modelo híbrido
+
+A RAM simulada tem duas regiões, que não se sobrepõem:
+
+- **região reservada**, contígua, para o núcleo e processos críticos;
+- **região dinâmica**, com molduras de tamanho fixo para as páginas dos
+  processos comuns.
+
+O padrão é uma RAM pequena de propósito, para os efeitos aparecerem logo:
+
+```text
+RAM: 32 KiB (32768 B)
+  região reservada: 0x00000–0x03FFF, 16 KiB, contígua
+  região dinâmica:  0x04000–0x07FFF, 16 KiB: molduras 4 a 7 (4 × 4 KiB)
+```
+
+As molduras são numeradas pela posição física: a moldura `n` começa no
+endereço `n × tamanho da página`. Por isso a primeira moldura dinâmica, em
+16 KiB, é a de número 4. A configuração (`MemoryConfig`) define o tamanho
+da RAM, o início e o tamanho da região reservada, o tamanho do núcleo, o
+tamanho de página, o início e a quantidade de molduras. Ela recusa regiões
+que se sobreponham ou ultrapassem a RAM, molduras desalinhadas e páginas
+que não sejam potência de 2.
+
+### Região reservada
+
+O núcleo ocupa o início da região (4 KiB no padrão) e é **fixo e
+protegido**: não sai do lugar e não pode ser liberado. Os demais segmentos
+são reservados com `mem_reserve`, por nome, e são **realocáveis**, a menos
+que se peça `--fixed`.
+
+- **first-fit** (padrão): usa o primeiro intervalo livre, em ordem de
+  endereço, que caiba.
+- **best-fit**: usa o menor intervalo livre que caiba; empates vão para o de
+  menor endereço.
+
+Um pedido falha quando o **maior** intervalo livre é menor que ele, mesmo
+que a soma dos livres bastasse. Essa é a **fragmentação externa**, que o
+`mem_status` mede como a fração do espaço livre fora do maior intervalo:
+
+```text
+root@simso:/> mem_reserve backup 6KiB
+erro: não há 6 KiB (6144 B) contíguos na região reservada: o maior intervalo
+livre tem 5 KiB (5120 B); há 6 KiB (6144 B) livres no total, mas espalhados
+(fragmentação externa; mem_compact os junta)
+```
+
+Na **compactação**, os segmentos fixos ficam onde estão e dividem a região
+em lacunas. Os realocáveis, em ordem de endereço, vão um a um para a
+primeira lacuna em que caibam. Um segmento pequeno pode, assim, ocupar um
+buraco antes de um segmento fixo. Os segmentos são identificados pelo
+número (`#id`), não pelo endereço: a compactação só muda a base, e cada
+movimento é listado e publicado no evento `memory/compacted`.
+
 ## Convenções
 
 - **Unidades binárias.** 1 KiB = 1024 bytes, 1 MiB = 1024 KiB. A entrada
@@ -717,6 +783,9 @@ src/simulador_so/
 │   ├── integrity.py      # hashes de referência e antivírus
 │   ├── audit.py          # log de auditoria
 │   └── service.py        # SecurityService: sessão, administração, auditoria
+├── memory/               # etapa 4
+│   ├── reserved.py       # região reservada: first-fit/best-fit, liberação, compactação
+│   └── service.py        # MemoryService: layout da RAM e eventos memory/...
 ├── io/                   # etapa 2
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
@@ -736,13 +805,14 @@ src/simulador_so/
     ├── storage_commands.py
     ├── storage_renderer.py
     ├── security_commands.py
+    ├── memory_commands.py
+    ├── memory_renderer.py
     ├── parser.py         # argumentos do programa e linhas da sessão
     ├── renderer.py       # formatação da saída
     └── shell.py          # modos interativo e script; main()
 ```
 
-Os pacotes das próximas etapas (`memory/`, `processes/`) são
-acrescentados quando cada etapa começa.
+O pacote da próxima etapa (`processes/`) é acrescentado quando ela começar.
 
 As dependências seguem uma direção: a interface chama serviços, e serviços
 operam sobre o domínio. O domínio não importa a CLI, e a CLI não contém
@@ -845,3 +915,8 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
     arquivos: quem executa código no mesmo processo poderia forjá-los;
   - `disk_corrupt` e `disk_tamper` atuam só em blocos de dados com conteúdo
     armazenado (não em blocos de índice nem de metadados).
+- Memória:
+  - a região reservada trabalha com granularidade de byte, sem alinhamento;
+  - os comandos de memória não passam pelo controle de acesso da etapa 3:
+    qualquer sessão, mesmo sem usuário autenticado, pode reservar e liberar
+    segmentos.

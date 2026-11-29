@@ -67,6 +67,7 @@ def test_groups_follow_stage_order_and_omit_empty_groups() -> None:
         CommandGroup.FILESYSTEM,
         CommandGroup.IO,
         CommandGroup.SECURITY,
+        CommandGroup.MEMORY,
     ]
     assert [c.name for c in grouped[CommandGroup.GENERAL]] == [
         "exit",
