@@ -391,7 +391,13 @@ class ContiguousAllocation(AllocationStrategy):
         for offset in range(wanted):
             self._device._claim(start + offset, BlockKind.DATA, owner)
         for offset, info in enumerate(saved):
-            self._device._store(start + offset, owner, info.used_bytes, info.data)
+            self._device._store(
+                start + offset,
+                owner,
+                info.used_bytes,
+                info.data,
+                checksum=info.checksum,
+            )
         return Extent(start)
 
     def release(self, owner: int, extent: Extent, size: int) -> None:

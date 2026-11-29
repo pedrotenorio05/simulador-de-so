@@ -52,6 +52,7 @@ def snapshot(fs: FileSystemService) -> Snapshot:
                 block.owner,
                 block.used_bytes,
                 block.data,
+                block.checksum,
             )
         )
     return tuple(rows)
