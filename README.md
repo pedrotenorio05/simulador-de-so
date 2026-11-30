@@ -1,10 +1,15 @@
-# Simulador Didático de Sistema Operacional
+**Aluno: Pedro Henrique Tenório Costa  
+Universidade: UFRPE  
+Cadeira: Sistemas Operacionais   
+Professor: Douglas Veras e Silva**
+
+# Simulador de Sistema Operacional
 
 Simulador, em Python, de conceitos de Sistemas Operacionais, organizado nas
-cinco etapas da disciplina: sistema de arquivos, entrada/saída, segurança,
-gerenciamento de memória e processos/concorrência.
+cinco etapas da disciplina: (1) sistema de arquivos, (2) entrada/saída, (3) segurança,
+(4) gerenciamento de memória e (5) processos/concorrência.
 
-> **Este projeto é um simulador em espaço de usuário, não um kernel real.**
+> **O projeto é um simulador em espaço de usuário e não um kernel real.**
 > Disco, RAM, CPU, processos e dispositivos são abstrações implementadas em
 > Python. Nenhum mecanismo simulado oferece segurança, persistência,
 > criptografia ou tolerância a falhas equivalentes às de um sistema
