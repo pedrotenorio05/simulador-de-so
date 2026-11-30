@@ -272,3 +272,16 @@ def test_serving_one_request_follows_the_algorithm_path(
     assert served is not None and served[1] == distance
     assert (sim.io.disk.head, sim.io.disk.direction.name) == (50, direction)
     assert sim.io.pending == ()
+
+
+def test_batch_completion_is_not_mistaken_for_a_stall() -> None:
+    """Regressão: depois de ``io_schedule``, a conclusão do lote ainda não foi
+    entregue ao processo; a simulação não pode acusar travamento."""
+    sim = simulator()
+    sim.processes.create("A", 3, syscalls=[Syscall(1, READ, track=10)])
+    sim.processes.run(ticks=1)  # A bloqueia; a requisição ainda está na fila
+    assert len(sim.io.pending) == 1
+    sim.io.schedule()
+    assert sim.processes._driver.undelivered == (1,)  # type: ignore[union-attr]
+    sim.processes.run()  # antes da correção: SimulationStalled
+    assert sim.processes.process(1).state is ProcessState.DONE

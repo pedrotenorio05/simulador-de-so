@@ -60,8 +60,17 @@ class DiskDriver:
     def served(self) -> tuple[Dispatch, ...]:
         return tuple(self._log)
 
+    @property
+    def undelivered(self) -> tuple[int, ...]:
+        """Requisições já concluídas fora do relógio (lote ou descarte), cuja
+        conclusão será entregue no próximo tick."""
+        return tuple(c.request_id for c in self._outside)
+
     def busy(self) -> bool:
-        return self._current is not None or bool(self._io.pending)
+        """Há algo a fazer: atendimento em curso, fila ou conclusão a entregar."""
+        return (
+            self._current is not None or bool(self._io.pending) or bool(self._outside)
+        )
 
     def tick(self, now: int) -> tuple[list[Completion], Dispatch | None]:
         """Conclui o que termina em ``now`` e, com o disco livre, despacha a
