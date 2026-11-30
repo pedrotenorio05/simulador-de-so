@@ -1,6 +1,7 @@
 """Comandos da etapa 5: processos e escalonamento."""
 
 import argparse
+import random
 
 from simulador_so.config import MAX_PRIORITY_LEVEL, MIN_PRIORITY_LEVEL
 from simulador_so.domain.errors import InvalidArgument
@@ -21,12 +22,15 @@ from simulador_so.interfaces.cli.process_renderer import (
     render_created,
     render_gantt,
     render_metrics,
+    render_mutexes,
     render_queues,
     render_table,
     render_trace,
 )
 from simulador_so.io.models import Operation
-from simulador_so.processes.models import PageReference, ProcessKind, Syscall
+from simulador_so.processes.models import PageReference, ProcessKind, SyncOp, Syscall
+from simulador_so.processes.sync import validate_mutex_name
+from simulador_so.processes.workload import MAX_RANDOM_PROCESSES, random_workload
 
 
 def kind_argument(text: str) -> ProcessKind:
@@ -63,6 +67,29 @@ def syscall_argument(text: str) -> Syscall:
     if block is not None:
         return Syscall(int(at_text), operation, block=int(number))
     return Syscall(int(at_text), operation, track=int(number))
+
+
+def _sync_argument(text: str, acquire: bool) -> SyncOp:
+    at_text, separator, name = text.partition(":")
+    if not separator or not at_text.strip().isdigit() or not name.strip():
+        raise argparse.ArgumentTypeError(
+            f"inválido: {text!r}; use MS:NOME (ex.: 2:conta)"
+        )
+    try:
+        validate_mutex_name(name.strip())
+    except InvalidArgument as error:
+        raise argparse.ArgumentTypeError(error.message) from None
+    return SyncOp(int(at_text), acquire, name.strip())
+
+
+def lock_argument(text: str) -> SyncOp:
+    """``MS:NOME``: depois de MS ms de CPU, tenta adquirir o mutex NOME."""
+    return _sync_argument(text, acquire=True)
+
+
+def unlock_argument(text: str) -> SyncOp:
+    """``MS:NOME``: depois de MS ms de CPU, libera o mutex NOME."""
+    return _sync_argument(text, acquire=False)
 
 
 def refs_argument(text: str) -> tuple[PageReference, ...]:
@@ -121,6 +148,20 @@ def _configure_create(parser: argparse.ArgumentParser) -> None:
         help="E/S depois de MS ms de CPU: MS:read|write:TRILHA ou :bBLOCO; repetível",
     )
     parser.add_argument(
+        "--lock",
+        type=lock_argument,
+        action="append",
+        default=[],
+        help="adquire um mutex depois de MS ms de CPU: MS:NOME; repetível",
+    )
+    parser.add_argument(
+        "--unlock",
+        type=unlock_argument,
+        action="append",
+        default=[],
+        help="libera um mutex depois de MS ms de CPU: MS:NOME; repetível",
+    )
+    parser.add_argument(
         "--kind",
         type=kind_argument,
         default=ProcessKind.NORMAL,
@@ -138,8 +179,66 @@ def _proc_create(context: CommandContext, args: argparse.Namespace) -> CommandRe
         memory=args.memory,
         refs=args.refs,
         syscalls=args.syscall,
+        sync=[*args.lock, *args.unlock],
     )
     return CommandResult.of(*render_created(info))
+
+
+def _proc_mutex(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    return CommandResult.of(*render_mutexes(context.simulator.processes.mutexes.info()))
+
+
+def _configure_random(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("quantidade", type=positive_int_argument)
+    parser.add_argument(
+        "--seed",
+        type=int,
+        help="semente própria (padrão: o gerador do simulador, ajustado por --seed)",
+    )
+
+
+def _proc_random(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    if args.quantidade > MAX_RANDOM_PROCESSES:
+        raise InvalidArgument(f"no máximo {MAX_RANDOM_PROCESSES} processos por vez")
+    rng = simulator.rng if args.seed is None else random.Random(args.seed)
+    specs = random_workload(
+        rng,
+        args.quantidade,
+        page_size=simulator.memory.paging.page_size,
+        tracks=simulator.io.disk.tracks,
+    )
+    lines = [
+        f"{len(specs)} processos gerados "
+        + (
+            "com a semente do simulador"
+            if args.seed is None
+            else f"com a semente {args.seed}"
+        )
+    ]
+    for spec in specs:
+        info = simulator.processes.create(
+            spec.name,
+            spec.burst,
+            priority=spec.priority,
+            arrival=spec.arrival,
+            memory=spec.memory,
+            refs=spec.refs,
+            syscalls=spec.syscalls,
+        )
+        syscall = (
+            f"; syscall de {info.syscalls[0].operation.value} na trilha "
+            f"{info.syscalls[0].track} em {info.syscalls[0].at} ms"
+            if info.syscalls
+            else ""
+        )
+        lines.append(
+            f"  P{info.pid} ({info.name}): prioridade {info.priority}, chegada "
+            f"{info.arrival} ms, burst {info.burst} ms, refs "
+            + " ".join(str(ref) for ref in info.refs)
+            + syscall
+        )
+    return CommandResult.of(*lines)
 
 
 def _proc_list(context: CommandContext, args: argparse.Namespace) -> CommandResult:
@@ -243,6 +342,19 @@ def register(registry: CommandRegistry) -> None:
             group,
             "TAT, espera, resposta, CPU, utilização e trocas de contexto",
             _proc_metrics,
+        ),
+        Command(
+            "proc_mutex",
+            group,
+            "mutexes: dono, fila de espera e disputas",
+            _proc_mutex,
+        ),
+        Command(
+            "proc_random",
+            group,
+            "cria N processos aleatórios, reproduzíveis pela semente",
+            _proc_random,
+            _configure_random,
         ),
         Command(
             "proc_sched",

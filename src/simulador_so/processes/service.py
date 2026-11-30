@@ -39,8 +39,13 @@ Integração com as outras etapas (§9):
   (:class:`~simulador_so.io.driver.DiskDriver`) atende a fila uma requisição
   por vez; a conclusão dele, e só ela, devolve o processo a PRONTO.
 
+- **sincronização**: ``lock``/``unlock`` de mutex em pontos do burst
+  (:mod:`simulador_so.processes.sync`); disputar um mutex ocupado bloqueia o
+  processo até receber a posse.
+
 Se nenhum processo pode progredir (todos bloqueados, sem E/S pendente nem
-chegadas futuras), a execução para com :class:`SimulationStalled`.
+chegadas futuras, como num deadlock), a execução para com
+:class:`SimulationStalled`.
 
 Não há envelhecimento (*aging*): um processo de prioridade baixa pode esperar
 indefinidamente enquanto houver processos mais prioritários (*starvation*).
@@ -77,8 +82,10 @@ from simulador_so.processes.models import (
     ProcessKind,
     ProcessState,
     StateInterval,
+    SyncOp,
     Syscall,
 )
+from simulador_so.processes.sync import MutexTable, validate_mutex_name
 
 EVENT_SOURCE = "process"
 MAX_BURST = 100_000
@@ -112,6 +119,7 @@ class ProcessInfo:
     refs: tuple[PageReference, ...] = ()
     syscalls: tuple[Syscall, ...] = ()
     segment: str | None = None
+    sync: tuple[SyncOp, ...] = ()
 
     @property
     def remaining(self) -> int:
@@ -185,6 +193,7 @@ class ProcessManager:
         self._io = io
         self._driver = driver
         self._waiting: dict[int, int] = {}  # requisição de E/S → PID que espera
+        self._mutexes = MutexTable()
         self._quantum = config.quantum
         self._preemption = config.preemption
         self._processes: dict[int, Process] = {}
@@ -221,6 +230,10 @@ class ProcessManager:
     @property
     def running(self) -> int | None:
         return self._running
+
+    @property
+    def mutexes(self) -> MutexTable:
+        return self._mutexes
 
     @property
     def trace(self) -> tuple[TraceEvent, ...]:
@@ -312,6 +325,7 @@ class ProcessManager:
         memory: int | None = None,
         refs: Sequence[PageReference] = (),
         syscalls: Sequence[Syscall] = (),
+        sync: Sequence[SyncOp] = (),
     ) -> ProcessInfo:
         """Cria um processo que chega ``arrival`` ms depois de agora.
 
@@ -336,7 +350,9 @@ class ProcessManager:
         if arrival > MAX_ARRIVAL:
             raise InvalidArgument(f"chegada acima de {MAX_ARRIVAL} ms")
         refs, syscalls = tuple(refs), tuple(sorted(syscalls, key=lambda s: s.at))
+        sync = tuple(sorted(sync, key=lambda op: op.at))
         self._validate_profile(kind, burst, memory, refs, syscalls)
+        self._validate_sync(burst, syscalls, sync)
         pid = self._free_pid()
         segment = self._allocate_memory(pid, kind, memory)
         process = Process(
@@ -350,6 +366,7 @@ class ProcessManager:
             memory=memory,
             refs=refs,
             syscalls=syscalls,
+            sync=sync,
             segment=segment,
         )
         self._next_pid = pid + 1
@@ -477,6 +494,45 @@ class ProcessManager:
         self._log(t, process.pid, describe_memory_access(result))
 
     def _after_cpu_tick(self, process: Process, now: int) -> bool:
+        """Mutex ou syscall marcados para este ponto do burst."""
+        op = next((op for op in process.sync if op.at == process.cpu_used), None)
+        if op is not None:
+            return self._synchronize(process, op, now)
+        return self._syscall(process, now)
+
+    def _synchronize(self, process: Process, op: SyncOp, now: int) -> bool:
+        if not op.acquire:
+            heir = self._mutexes.unlock(op.mutex, process.pid)
+            if heir is None:
+                self._log(
+                    now, process.pid, f"{_label(process)} libera o mutex {op.mutex}"
+                )
+            else:
+                self._log(
+                    now,
+                    process.pid,
+                    f"{_label(process)} libera o mutex {op.mutex}; a posse passa a "
+                    f"P{heir}, o primeiro da fila",
+                )
+                self._unblock(self._processes[heir], now, f"recebeu o mutex {op.mutex}")
+            self._publish("unlocked", pid=process.pid, mutex=op.mutex, heir=heir)
+            return False
+        if self._mutexes.lock(op.mutex, process.pid):
+            self._log(now, process.pid, f"{_label(process)} adquire o mutex {op.mutex}")
+            self._publish("locked", pid=process.pid, mutex=op.mutex)
+            return False
+        owner = self._mutexes.owner(op.mutex)
+        self._block(process, now, f"mutex {op.mutex}")
+        self._log(
+            now,
+            process.pid,
+            f"{_label(process)} tenta o mutex {op.mutex}, ocupado por P{owner}: "
+            "BLOQUEADO na fila do mutex",
+        )
+        self._publish("blocked", pid=process.pid, reason="mutex", mutex=op.mutex)
+        return True
+
+    def _syscall(self, process: Process, now: int) -> bool:
         """Syscall marcada para este ponto do burst: submete a E/S e bloqueia."""
         syscall = next((s for s in process.syscalls if s.at == process.cpu_used), None)
         if syscall is None or self._io is None:
@@ -662,6 +718,37 @@ class ProcessManager:
             if syscall.track is not None:
                 self._io.disk.validate_track(syscall.track)
 
+    def _validate_sync(
+        self, burst: int, syscalls: tuple[Syscall, ...], sync: tuple[SyncOp, ...]
+    ) -> None:
+        """Cada ``lock`` tem seu ``unlock`` antes do fim, na ordem certa, e um
+        ponto do burst tem no máximo um evento (mutex ou syscall)."""
+        points = {s.at for s in syscalls}
+        held: set[str] = set()
+        for op in sync:
+            validate_mutex_name(op.mutex)
+            if not 1 <= op.at < burst:
+                raise InvalidArgument(
+                    f"{op}: deve ficar entre 1 e {burst - 1} ms de CPU"
+                )
+            if op.at in points:
+                raise InvalidArgument(
+                    f"dois eventos em {op.at} ms de CPU (mutex e syscall ou dois "
+                    "mutexes): use pontos diferentes"
+                )
+            points.add(op.at)
+            if op.acquire:
+                if op.mutex in held:
+                    raise InvalidArgument(f"{op}: o mutex já está com o processo")
+                held.add(op.mutex)
+            else:
+                if op.mutex not in held:
+                    raise InvalidArgument(f"{op}: o processo não tem esse mutex")
+                held.discard(op.mutex)
+        if held:
+            names = ", ".join(sorted(held))
+            raise InvalidArgument(f"mutex não liberado antes do fim do burst: {names}")
+
     def _free_pid(self) -> int:
         """Próximo PID livre, sem colidir com espaços criados por ``mem_create``."""
         pid = self._next_pid
@@ -693,11 +780,19 @@ class ProcessManager:
             p for p in self._processes.values() if p.state is ProcessState.BLOCKED
         ]
         if blocked:
-            detail = ", ".join(f"P{p.pid} ({p.block_reason})" for p in blocked)
+            detail = ", ".join(self._waiting_for(p) for p in blocked)
             raise SimulationStalled(
-                f"nenhum processo pode progredir em {self.now} ms: bloqueados "
-                f"sem nada que os libere: {detail}"
+                f"nenhum processo pode progredir em {self.now} ms (deadlock?): "
+                f"bloqueados sem nada que os libere: {detail}"
             )
+
+    def _waiting_for(self, process: Process) -> str:
+        reason = process.block_reason or "?"
+        if reason.startswith("mutex "):
+            owner = self._mutexes.owner(reason.removeprefix("mutex "))
+            if owner is not None:
+                return f"P{process.pid} espera o {reason}, com P{owner}"
+        return f"P{process.pid} ({reason})"
 
     # --- auxiliares ---------------------------------------------------------------
 
@@ -742,6 +837,7 @@ class ProcessManager:
             p.refs,
             p.syscalls,
             p.segment,
+            p.sync,
         )
 
     def _log(self, time: int, pid: int | None, text: str) -> None:

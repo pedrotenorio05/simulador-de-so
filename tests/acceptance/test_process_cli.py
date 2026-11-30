@@ -1,6 +1,7 @@
 """Etapa 5 pela CLI: processos e escalonamento."""
 
 import io
+from pathlib import Path
 
 from simulador_so.interfaces.cli.shell import EXIT_OK, main
 
@@ -158,3 +159,84 @@ def test_invalid_profile_arguments() -> None:
     assert "referências a páginas exigem --memory" in text
     assert "  syscall depois de 1 ms de CPU: leitura (bloco 9)" in text
     assert "  syscall depois de 2 ms de CPU: gravação (trilha 7)" in text
+
+
+# --- mutex, carga aleatória e o cenário da etapa 5 -------------------------------
+
+SCENARIO = Path(__file__).parent / "scenarios" / "etapa5_processos.txt"
+
+
+def section(output: str, command: str, occurrence: int = 0) -> str:
+    after = output.split(f"> {command}\n")[occurrence + 1]
+    return after.split("\n> ", 1)[0]
+
+
+def run_scenario() -> str:
+    out = io.StringIO()
+    assert main(["--script", str(SCENARIO)], out=out) == EXIT_OK, out.getvalue()
+    return out.getvalue()
+
+
+def test_process_scenario_covers_the_acceptance_items() -> None:
+    output = run_scenario()
+    first = section(output, "proc_run")
+    # 1, 4 e 5: transições, Round-Robin e preempção por prioridade
+    assert "P1 (editor) esgota o quantum (2 ms) e volta ao fim da fila 3" in first
+    assert "é preemptado por P3 (alarme) (prioridade 1 < 3)" in first
+    # 2 e 3: syscall bloqueia; o fim da E/S desbloqueia
+    second = section(output, "proc_run", 1)
+    assert "P4 (navegador) faz syscall de leitura (trilha 150)" in second
+    assert "P4 (navegador) desbloqueia (E/S #" in second
+    # 6: acessos à memória com PID, página, moldura e resultado
+    assert "P4 acessa a página 0 (leitura): page fault → moldura 4" in second
+    # 7: mutex com fila FIFO
+    third = section(output, "proc_run", 2)
+    assert "a posse passa a P7, o primeiro da fila" in third
+    assert "a posse passa a P8, o primeiro da fila" in third
+    assert "conta: livre; fila: vazia; aquisições: 3; disputas: 2" in output
+    # 9: carga aleatória com semente
+    assert "4 processos gerados com a semente 7" in output
+    # deadlock detectado e explicado
+    assert "P13 espera o mutex y, com P14, P14 espera o mutex x, com P13" in output
+    # 8: métricas
+    metrics = section(output, "proc_metrics", 1)
+    assert (
+        "    3  alarme              3          5    2       0         0    2" in metrics
+    )
+
+
+def test_process_scenario_is_reproducible() -> None:
+    assert run_scenario() == run_scenario()
+
+
+def test_mutex_commands() -> None:
+    code, text = run(
+        "proc_mutex",
+        "proc_sched --quantum 1",
+        "proc_create a --burst 4 --lock 1:m --unlock 3:m",
+        "proc_create b --burst 4 --lock 1:m --unlock 2:m",
+        "proc_run --until 3",
+        "proc_mutex",
+        "!proc_create c --burst 4 --lock 1:m",
+        "!proc_create c --burst 4 --lock x:m",
+        "!proc_create c --burst 4 --unlock 1:m",
+    )
+    assert code == EXIT_OK, text
+    assert "nenhum mutex usado ainda" in text
+    assert "  m: lock depois de 1 ms de CPU" in text
+    assert "m: dono P1; fila: P2; aquisições: 1; disputas: 1" in text
+    assert "mutex não liberado antes do fim do burst: m" in text
+    assert "inválido: 'x:m'; use MS:NOME" in text
+
+
+def test_random_workload_is_reproducible_through_the_cli() -> None:
+    outputs = [
+        run("proc_random 5", "proc_run", "proc_timeline", options=("--seed", "11"))
+        for _ in range(2)
+    ]
+    assert outputs[0] == outputs[1]
+    assert outputs[0][0] == EXIT_OK
+    other = run("proc_random 5", "proc_run", "proc_timeline", options=("--seed", "12"))
+    assert other[1] != outputs[0][1]
+    code, text = run("!proc_random 51", "!proc_random 0")
+    assert code == EXIT_OK and "no máximo 50 processos" in text

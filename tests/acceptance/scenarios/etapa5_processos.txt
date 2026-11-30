@@ -1,0 +1,43 @@
+# Etapa 5 — Processos, escalonamento e concorrência (§8.7)
+#
+# 1 tick = 1 ms lógico. Prioridade 1 é a mais alta; quantum de 2 ms.
+
+proc_sched --quantum 2
+
+# --- prioridade, Round-Robin e preempção (1, 4, 5) -------------------------
+proc_create editor --burst 5
+proc_create compilador --burst 4 --arrival 1
+proc_create alarme --burst 2 --priority 1 --arrival 3
+proc_run
+proc_timeline
+proc_metrics
+
+# --- syscalls de E/S e memória (2, 3, 6) ------------------------------------
+# A cada ms de CPU, o navegador acessa a próxima página de --refs; depois de
+# 2 ms de CPU, faz uma leitura na trilha 150 e fica bloqueado até o disco
+# concluir.
+proc_create navegador --burst 6 --memory 12KiB --refs "0 1 2w 1" --syscall 2:read:150
+proc_create backup --burst 3 --priority 2 --arrival 1 --syscall 1:write:b40
+proc_run
+proc_timeline
+mem_stats
+
+# --- mutex com fila FIFO (7) -----------------------------------------------
+proc_create depositante --burst 6 --lock 1:conta --unlock 4:conta
+proc_create sacador --burst 5 --arrival 1 --lock 1:conta --unlock 3:conta
+proc_create auditor --burst 4 --arrival 1 --lock 2:conta --unlock 3:conta
+proc_run
+proc_mutex
+
+# --- carga aleatória reproduzível (9): a mesma semente, a mesma linha do tempo
+proc_random 4 --seed 7
+proc_run
+
+# --- deadlock: dois processos travam mutexes em ordem inversa --------------
+proc_create ana --burst 6 --lock 1:x --lock 3:y --unlock 4:y --unlock 5:x
+proc_create bruno --burst 6 --lock 1:y --lock 3:x --unlock 4:x --unlock 5:y
+!proc_run
+proc_mutex
+
+# --- métricas de todos os processos (8) --------------------------------------
+proc_metrics

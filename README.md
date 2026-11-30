@@ -19,7 +19,7 @@ gerenciamento de memória e processos/concorrência.
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
-| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | 🔄 em andamento: escalonamento, métricas, syscalls com E/S e acesso à memória prontos; mutex a seguir |
+| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ✅ concluída |
 
 ## Requisitos
 
@@ -201,7 +201,14 @@ aceitação da etapa).
 | `proc_timeline` | linha do tempo (Gantt) por processo e da CPU |
 | `proc_trace` | todos os eventos desde o início |
 | `proc_metrics` | TAT, espera, resposta, CPU, utilização e trocas de contexto |
+| `  … [--lock MS:NOME] [--unlock MS:NOME]…` | adquire ou libera um mutex depois de MS ms de CPU |
+| `proc_mutex` | mutexes: dono, fila de espera, aquisições e disputas |
+| `proc_random <N> [--seed S]` | cria N processos aleatórios (com memória, páginas e E/S), reproduzíveis pela semente |
 | `proc_sched [--quantum N] [--preemption sim\|não]` | mostra ou ajusta o escalonador |
+
+Exemplo completo: [`etapa5_processos.txt`](tests/acceptance/scenarios/etapa5_processos.txt)
+(prioridade, Round-Robin, preempção, syscalls, memória, mutex, carga
+aleatória e um deadlock; cobre os itens de aceitação da etapa).
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -945,6 +952,44 @@ a simulação para com `simulação travada`.
   `mem_create`.
 - `proc_metrics` mostra acessos e page faults por processo.
 
+### Mutex
+
+O escalonador opera sobre **processos**, e cada processo tem uma única
+thread, que é quem adquire e libera o mutex. Disputar um mutex ocupado
+bloqueia, portanto, o processo inteiro (como o guia permite em §8.5).
+
+- `--lock 1:conta` num mutex livre: o processo passa a ser o **dono** e
+  continua executando.
+- Num mutex ocupado: o processo vai para BLOQUEADO (`mutex conta`) e entra no
+  fim da **fila FIFO** do mutex.
+- `--unlock`: só o dono libera. Havendo fila, a posse passa **diretamente** ao
+  primeiro dela, que volta a PRONTO já como dono; ninguém fura a fila.
+- O perfil é validado antes de criar o processo: cada `lock` precisa do seu
+  `unlock` antes do fim do burst, o mutex não é recursivo, e cada ponto do
+  burst tem no máximo um evento (mutex ou syscall).
+
+```text
+t=7: P1 (depositante) libera o mutex conta; a posse passa a P2, o primeiro da fila
+t=7: P2 (sacador) desbloqueia (recebeu o mutex conta)
+```
+
+Dois processos que travam mutexes em ordem inversa entram em **deadlock**. O
+simulador não o evita; ele o detecta, para e explica:
+
+```text
+erro: nenhum processo pode progredir em 75 ms (deadlock?): bloqueados sem nada
+que os libere: P13 espera o mutex y, com P14, P14 espera o mutex x, com P13
+```
+
+### Carga aleatória
+
+`proc_random N` cria N processos com burst, prioridade, chegada, memória,
+páginas e, às vezes, uma syscall sorteados. Os valores vêm do gerador do
+simulador, semeado por `--seed` (padrão 42), ou de uma semente própria
+(`proc_random 5 --seed 7`). A mesma semente gera os mesmos processos e, como o
+escalonamento é determinístico, a mesma linha do tempo. A carga aleatória não
+usa mutexes, para não criar deadlocks por acaso.
+
 ### Métricas
 
 | Métrica | Definição |
@@ -1019,8 +1064,10 @@ src/simulador_so/
 │   ├── paging.py         # tabelas de páginas, tradução, page fault, swap, LRU e Segunda Chance
 │   └── service.py        # MemoryService: as duas regiões e eventos memory/...
 ├── processes/            # etapa 5
-│   ├── models.py         # estados, transições permitidas e intervalos
-│   └── service.py        # ProcessManager: ticks, filas por prioridade, Round-Robin, métricas
+│   ├── models.py         # estados, transições permitidas, intervalos, syscalls e mutex
+│   ├── service.py        # ProcessManager: ticks, filas por prioridade, Round-Robin, métricas
+│   ├── sync.py           # MutexTable: dono, fila FIFO e passagem de posse
+│   └── workload.py       # carga aleatória reproduzível pela semente
 ├── io/                   # etapa 2
 │   ├── models.py         # DiskRequest, Movement, ScheduleResult e enums
 │   ├── disk.py           # HDD: trilhas, cabeça e conversão bloco → trilha
@@ -1171,4 +1218,8 @@ Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
   - o page fault é tratado sem bloquear o processo: as requisições de swap
     vão para a fila do disco, mas o processo continua executando;
   - processos críticos não acessam páginas (a região reservada não é
-    paginada).
+    paginada);
+  - cada processo tem uma única thread; não há semáforos nem variáveis de
+    condição, e o mutex não é recursivo;
+  - deadlocks são detectados quando a simulação trava, mas não são evitados
+    nem desfeitos.

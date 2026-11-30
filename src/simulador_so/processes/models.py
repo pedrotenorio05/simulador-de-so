@@ -77,6 +77,18 @@ class Syscall:
 
 
 @dataclass(frozen=True, slots=True)
+class SyncOp:
+    """``lock``/``unlock`` de um mutex depois de ``at`` ms de CPU consumidos."""
+
+    at: int
+    acquire: bool
+    mutex: str
+
+    def __str__(self) -> str:
+        return f"{'lock' if self.acquire else 'unlock'} {self.mutex} em {self.at} ms"
+
+
+@dataclass(frozen=True, slots=True)
 class PageReference:
     page: int
     write: bool = False
@@ -118,6 +130,7 @@ class Process:
     memory: int | None = None
     refs: tuple[PageReference, ...] = ()
     syscalls: tuple[Syscall, ...] = ()
+    sync: tuple[SyncOp, ...] = ()
     segment: str | None = None
     accesses: int = 0
     faults: int = 0

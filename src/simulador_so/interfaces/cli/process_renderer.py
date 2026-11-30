@@ -7,6 +7,7 @@ from simulador_so.processes.service import (
     SystemMetrics,
     TraceEvent,
 )
+from simulador_so.processes.sync import MutexInfo
 
 GANTT_SYMBOL = {
     ProcessState.NEW: " ",
@@ -45,6 +46,23 @@ def render_created(info: ProcessInfo) -> list[str]:
         lines.append(
             f"  syscall depois de {syscall.at} ms de CPU: {syscall.operation.value} "
             f"({syscall.target()})"
+        )
+    for op in info.sync:
+        action = "lock" if op.acquire else "unlock"
+        lines.append(f"  {op.mutex}: {action} depois de {op.at} ms de CPU")
+    return lines
+
+
+def render_mutexes(mutexes: tuple[MutexInfo, ...]) -> list[str]:
+    if not mutexes:
+        return ["nenhum mutex usado ainda"]
+    lines = []
+    for m in mutexes:
+        owner = "livre" if m.owner is None else f"dono P{m.owner}"
+        queue = " ".join(f"P{pid}" for pid in m.waiters) or "vazia"
+        lines.append(
+            f"{m.name}: {owner}; fila: {queue}; aquisições: {m.acquisitions}; "
+            f"disputas: {m.contentions}"
         )
     return lines
 
