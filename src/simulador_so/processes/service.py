@@ -301,6 +301,58 @@ class ProcessManager:
             self._quantum_expirations,
         )
 
+    def check(self) -> None:
+        """Invariantes do escalonador (§11.2). Falha com ``AssertionError``.
+
+        - cada processo está em exatamente um estado, coerente com as filas:
+          PRONTO ⇔ presente uma única vez, na fila da sua prioridade;
+        - no máximo um EXECUTANDO, que é o ``running``, e fora das filas;
+        - CONCLUIDO nunca volta à fila e consumiu o burst inteiro;
+        - BLOQUEADO tem uma causa que ainda o prende (E/S pendente ou fila de
+          um mutex);
+        - os intervalos de estado são contíguos e cobrem desde a criação;
+        - o dono de um mutex é um processo vivo.
+        """
+        queued: dict[int, int] = {}
+        for level, queue in self._ready.items():
+            for pid in queue:
+                assert pid not in queued, f"P{pid} em duas posições de fila"
+                queued[pid] = level
+        running = [
+            p for p in self._processes.values() if p.state is ProcessState.RUNNING
+        ]
+        assert len(running) <= 1, "mais de um processo executando"
+        assert self._running == (running[0].pid if running else None)
+        waiting = set(self._waiting.values())
+        mutex_waiters = {
+            pid: info.name for info in self._mutexes.info() for pid in info.waiters
+        }
+        for p in self._processes.values():
+            if p.state is ProcessState.READY:
+                assert queued.get(p.pid) == p.priority, f"P{p.pid} fora da sua fila"
+            else:
+                assert p.pid not in queued, f"P{p.pid} ({p.state.value}) numa fila"
+            if p.state is ProcessState.DONE:
+                assert p.cpu_used == p.burst and p.finished_at is not None
+            else:
+                assert p.cpu_used < p.burst, f"P{p.pid} passou do burst"
+            if p.state is ProcessState.BLOCKED:
+                assert p.block_reason is not None
+                if p.block_reason.startswith("mutex "):
+                    assert mutex_waiters.get(p.pid) == p.block_reason[6:]
+                else:
+                    assert p.pid in waiting, f"P{p.pid} bloqueado sem E/S pendente"
+            else:
+                assert p.pid not in waiting and p.pid not in mutex_waiters
+            cursor = p.created_at
+            for interval in p.intervals_until(self.now):
+                assert interval.start == cursor and interval.end > interval.start
+                cursor = interval.end
+        for info in self._mutexes.info():
+            if info.owner is not None:
+                assert self._processes[info.owner].state is not ProcessState.DONE
+        self._mutexes.check()
+
     # --- alterações ---------------------------------------------------------------
 
     def configure(

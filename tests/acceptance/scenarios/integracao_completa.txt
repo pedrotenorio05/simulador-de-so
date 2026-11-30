@@ -1,0 +1,35 @@
+# Integração completa: as cinco etapas numa única sessão (§9)
+#
+# Segurança → FS → armazenamento: alice grava e cifra um arquivo.
+# Processos → E/S: um processo lê do disco o bloco desse arquivo.
+# Processos → memória → E/S: páginas modificadas vão para o swap.
+# Processos → sincronização: os dois processos disputam um mutex.
+# Integridade: no fim, o antivírus confere todos os blocos.
+
+passwd --password senha-do-root
+user_add alice --password senha-da-alice --home
+login alice --password senha-da-alice
+create notas.txt 0
+write_file notas.txt "notas da reunião: orçamento aprovado"
+encrypt_file notas.txt
+
+# --- de volta como administrador -------------------------------------------
+login root --password senha-do-root
+disk_search "notas da reunião"
+stat /home/alice/notas.txt
+
+# --- processos: memória paginada, E/S sobre o bloco do arquivo e mutex ------
+proc_sched --quantum 2
+proc_create leitor --burst 6 --memory 12KiB --refs "0 1 2w" --syscall 2:read:b2 --lock 3:diario --unlock 5:diario
+proc_create escritor --burst 5 --arrival 1 --memory 8KiB --refs "0w 1w" --lock 1:diario --unlock 4:diario
+proc_run
+proc_timeline
+proc_metrics
+mem_stats
+
+# --- o disco atende o que sobrou na fila (swap e FS) -----------------------
+io_schedule
+
+# --- integridade e auditoria ----------------------------------------------------
+antivirus_scan
+audit_log --last 4
