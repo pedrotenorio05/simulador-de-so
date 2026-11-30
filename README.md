@@ -27,6 +27,8 @@ cinco etapas da disciplina: (1) sistema de arquivos, (2) entrada/saída, (3) seg
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ✅ concluída |
 | Integração | fluxos entre etapas, invariantes globais e cenário completo | ✅ concluída |
 
+A [figura da arquitetura](#arquitetura) mostra como as etapas se integram.
+
 Para ver tudo funcionando de uma vez:
 
 ```bash
@@ -1040,8 +1042,13 @@ usa mutexes, para não criar deadlocks por acaso.
 
 ## Arquitetura
 
+![Arquitetura do simulador: interface de linha de comando, Simulator, os cinco subsistemas e o domínio compartilhado, com as integrações entre as etapas](docs/arquitetura.png)
+
 Monólito modular: um único programa, dividido em pacotes com
-responsabilidades delimitadas.
+responsabilidades delimitadas. Na figura, as setas contínuas são chamadas
+diretas entre serviços; as tracejadas são eventos no `EventBus`, por isso o
+sistema de arquivos e a memória não dependem da E/S. A versão vetorial está
+em [`docs/arquitetura.svg`](docs/arquitetura.svg).
 
 ```text
 src/simulador_so/
