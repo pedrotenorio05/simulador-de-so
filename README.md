@@ -20,6 +20,13 @@ gerenciamento de memória e processos/concorrência.
 | 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
 | 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
 | 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ✅ concluída |
+| Integração | fluxos entre etapas, invariantes globais e cenário completo | ✅ concluída |
+
+Para ver tudo funcionando de uma vez:
+
+```bash
+python -m simulador_so --script tests/acceptance/scenarios/integracao_completa.txt
+```
 
 ## Requisitos
 
@@ -1109,32 +1116,137 @@ e aleatoriedade.
 
 ## Testes e validação
 
+### Comandos
+
 ```bash
-python -m pytest              # suíte completa
+python -m pytest              # suíte completa (cerca de 20 s)
 ruff check .                  # lint
 ruff format --check .         # formatação
+mypy --strict src             # tipagem estática
 python -m simulador_so --help # verificação rápida da CLI
 ```
 
-A suíte é organizada em `tests/unit` (regras isoladas), `tests/integration`
-(comunicação entre subsistemas, a partir da etapa 2) e `tests/acceptance`
-(o programa executado de ponta a ponta, incluindo os cenários em
-`tests/acceptance/scenarios/`).
+### Organização
 
-O sistema de arquivos também tem um **teste de propriedade**
-(`tests/unit/test_fs_properties.py`): sequências aleatórias de operações,
-com sementes fixas, são aplicadas ao serviço e a um modelo de referência
-independente, que também conta os blocos livres de um disco pequeno (para
-que falta de espaço seja frequente). Ele roda nas duas estratégias; na
-contígua, inclui a compactação entre as operações sorteadas. A cada passo o teste confere se ambos
-concordam sobre sucesso ou tipo de erro (inclusive `NoSpace`), sobre o
-conteúdo da árvore e sobre os blocos livres; se árvore e disco continuam
-íntegros (sem dupla alocação, sem bloco órfão, bytes válidos coerentes); e
-se uma falha deixou árvore e disco intactos.
+| Pasta | O que cobre |
+|---|---|
+| `tests/unit` | regras isoladas: caminhos, alocadores, escalonadores de disco, XOR do RAID, permissões, PBKDF2, AES-GCM, região reservada, LRU, Round-Robin, mutex |
+| `tests/acceptance` | o programa pela CLI, os cenários de cada etapa e os fluxos entre etapas (`test_end_to_end.py`) |
+| `tests/invariants.py` | verificador global dos invariantes de §11.2, usado pelos testes ponta a ponta |
+
+### Relatório
+
+Na entrega final, a suíte tem **1000 testes** (869 unitários e 131 de
+aceitação), todos passando. `ruff check`, `ruff format --check` e
+`mypy --strict src` passam sem avisos, e o código compila no Python 3.11.
+
+Além dos casos fixos, há três tipos de verificação que procuram defeitos que
+um exemplo escolhido à mão não pegaria:
+
+- **Propriedades contra modelos de referência**, com sementes fixas e,
+  portanto, reproduzíveis:
+  - o sistema de arquivos, comparado a um modelo independente nas duas
+    estratégias de alocação;
+  - o RAID, comparado a um dicionário;
+  - a integridade dos dados no SSD;
+  - a região reservada, comparada a um mapa de ocupação byte a byte;
+  - o LRU, comparado a uma lista ordenada por uso;
+  - a exclusão mútua do mutex: a cada tick, quem executa a seção crítica é
+    o dono.
+- **Invariantes globais** (§11.2): cargas aleatórias que misturam arquivos,
+  criptografia, região reservada, paginação, processos com E/S e mutex, e
+  E/S em lote ou descartada. Depois de **cada** operação, o verificador
+  confere:
+  - nenhum bloco tem dois donos, e nenhum bloco liberado continua
+    referenciado;
+  - só arquivos cifrados vivos têm chave, e todo conteúdo armazenado tem
+    hash de referência;
+  - livre + ocupado = capacidade na região reservada;
+  - cada moldura tem no máximo uma página, e as tabelas de páginas concordam
+    com o mapa de molduras;
+  - cada processo está em um único estado, coerente com as filas, e um
+    processo concluído nunca volta à fila;
+  - todo bloqueio tem uma causa real;
+  - cada mutex tem no máximo um dono;
+  - uma operação que falha não deixa efeitos parciais.
+- **Mutação**: em cada etapa, cada proteção importante foi desativada de
+  propósito, uma de cada vez (por exemplo, uma permissão ignorada, o LRU
+  trocado por MRU, a fila do mutex invertida), e a suíte foi rodada para
+  confirmar que algum teste falha. Quando uma mutação passava, o teste que
+  faltava foi escrito.
+
+O verificador global encontrou um defeito real na integração final:
+depois de um `io_schedule` em lote, o driver de disco ainda não tinha
+entregue a conclusão a um processo bloqueado, e a simulação acusava
+"travada" por engano. A correção vem com um teste de regressão.
+
+### Cenários de demonstração
+
+Cada cenário começa de um estado conhecido, com semente fixa, e a sua saída
+é verificada por testes, inclusive a reprodutibilidade (duas execuções dão
+a mesma saída). Os números vêm do estado real do simulador.
+
+| Cenário | Mostra |
+|---|---|
+| [`etapa0_fundacao.txt`](tests/acceptance/scenarios/etapa0_fundacao.txt) | sessão, ajuda e formato de script |
+| [`etapa1_fs.txt`](tests/acceptance/scenarios/etapa1_fs.txt) | árvore, caminhos e operações do sistema de arquivos |
+| [`etapa1_alocacao.txt`](tests/acceptance/scenarios/etapa1_alocacao.txt) | alocação indexada e fragmentação |
+| [`etapa1_contigua.txt`](tests/acceptance/scenarios/etapa1_contigua.txt) | alocação contígua, fragmentação externa e compactação |
+| [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt) | requisições do FS e FCFS, SSTF, SCAN e C-SCAN |
+| [`etapa2_armazenamento.txt`](tests/acceptance/scenarios/etapa2_armazenamento.txt) | RAID 0/1/5, falha e reconstrução, SSD com coleta de lixo |
+| [`etapa3_seguranca.txt`](tests/acceptance/scenarios/etapa3_seguranca.txt) | usuários, matriz rwx, criptografia e antivírus |
+| [`etapa4_memoria.txt`](tests/acceptance/scenarios/etapa4_memoria.txt) | região reservada, paginação, LRU e swap |
+| [`etapa5_processos.txt`](tests/acceptance/scenarios/etapa5_processos.txt) | escalonamento, syscalls, memória, mutex e deadlock |
+| [`integracao_completa.txt`](tests/acceptance/scenarios/integracao_completa.txt) | as cinco etapas numa única sessão |
+
+```bash
+python -m simulador_so --script tests/acceptance/scenarios/etapa5_processos.txt
+```
+
+### Como os exemplos da atividade foram tratados (§13)
+
+Os exemplos da atividade serviram de referência de formato e de
+comportamento. Os números exibidos são sempre calculados pelo simulador:
+
+1. **Fragmentação interna**: um arquivo de 10 KiB em blocos de 4 KiB ocupa
+   12 KiB e desperdiça 2 KiB. A saída informa os dois percentuais
+   separadamente: 50% do último bloco e 16,7% do espaço alocado.
+2. **Bloco de índice**: aparece como overhead de metadados, separado dos
+   blocos de dados, e não entra na conta de fragmentação.
+3. **Fragmentação externa na alocação indexada**: blocos livres dispersos
+   continuam utilizáveis, e o relatório não recomenda compactação nesse
+   caso. A compactação só existe na alocação contígua, onde faz diferença.
+4. **RAID 5**: exige pelo menos três discos e tolera uma falha. O
+   mapeamento da paridade distribuída é mostrado explicitamente (a paridade
+   do stripe `s` fica no disco `n − 1 − (s mod n)`).
+5. **SSTF**: o conjunto de trilhas do exemplo totaliza 208 trilhas, com
+   desempate determinístico; há um teste fixando esse total.
+6. **Memória**: as molduras não sofrem fragmentação externa; só a região
+   reservada contígua sofre, e o relatório separa as duas.
+7. **Processos**: as linhas do tempo vêm de uma política única e
+   determinística (§8.4). Um processo bloqueado nunca executa, e o
+   desbloqueio acontece no instante em que o driver de disco conclui a E/S.
+8. **Métricas**: espera, turnaround e utilização vêm dos intervalos
+   efetivos de cada estado, não de fórmulas que ignorem bloqueios; os testes
+   conferem cenários calculados à mão.
 
 ## Limitações
 
-Esta seção registra o que é abstraído ou simplificado e cresce a cada etapa.
+O objetivo é demonstrar os conceitos de Sistemas Operacionais num simulador
+consistente, testável e explicável, não construir um sistema operacional.
+O que é **abstraído**:
+
+- tudo roda num único processo Python, com um único fluxo de execução: a
+  "concorrência" é intercalada pelo escalonador, tick a tick, e não há
+  paralelismo real;
+- o tempo é um relógio lógico em ms; nada depende do relógio real;
+- disco, RAM e dispositivos são estruturas em memória: não há hardware,
+  interrupções nem drivers reais;
+- a segurança (senhas, permissões, criptografia, integridade) protege o
+  estado simulado contra os usuários do simulador, não dados reais contra
+  quem executa o programa.
+
+As simplificações e o que não foi implementado, por etapa:
 
 - O estado não é persistido entre sessões. Persistência opcional em JSON,
   com versão de esquema, pode ser acrescentada no futuro; `pickle` não será
