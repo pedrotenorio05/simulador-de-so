@@ -1455,7 +1455,6 @@ As simplificações e o que não foi implementado, por etapa:
   - o disco não tem tempo de acesso nem geometria física: trilhas,
     escalonamento e latência pertencem à etapa de E/S;
   - não há links simbólicos ou físicos: cada nó tem um único pai;
-  - não há renomear/mover;
   - `rmdir` não tem modo recursivo; diretórios são esvaziados entrada a
     entrada;
   - `write_file` sobrescreve o conteúdo inteiro de um arquivo existente; não
