@@ -168,6 +168,9 @@ Exemplos completos: [`etapa2_io.txt`](tests/acceptance/scenarios/etapa2_io.txt)
 | `user_list` | usuários, grupos e situação (administrador, sem senha, bloqueado) |
 | `user_unlock <usuário>` | desbloqueia uma conta após falhas seguidas (exige administrador) |
 | `chmod <modo> <caminho>` | altera as permissões, em octal (ex.: `750`); só o dono ou um administrador |
+| `setfacl -m u:usuário:rwx\|g:grupo:rwx\|m::rwx <caminho>` | define uma entrada da ACL (usuário ou grupo nomeado) ou a máscara; só o dono ou um administrador |
+| `setfacl -x u:usuário\|g:grupo <caminho>` / `setfacl -b <caminho>` | remove uma entrada / apaga a ACL inteira |
+| `getfacl <caminho>` | mostra dono, grupo, entradas nomeadas, máscara e o efetivo de cada entrada |
 | `chown <dono>[:grupo] <caminho>` | altera dono e/ou grupo (`:grupo` muda só o grupo); mudar o dono exige administrador, e o dono pode mudar o grupo para um grupo do qual faz parte |
 | `audit_log [--last N]` | log de auditoria: logins, negações, alterações e alertas (exige administrador) |
 | `encrypt_file <caminho>` / `decrypt_file <caminho>` | passa a guardar o arquivo cifrado com AES-256-GCM / volta a guardá-lo em claro (dono ou administrador) |
@@ -638,7 +641,7 @@ membros de `admin`) têm acesso total.
 | atravessar um diretório (qualquer caminho que passe por ele, `cd`) | `x` em **cada** diretório do caminho |
 | criar ou remover entradas (`create`, `mkdir`, `delete`, `rmdir`) | `w` e `x` no diretório pai |
 | renomear ou mover (`mv`) | `w` e `x` no diretório de origem **e** no de destino |
-| `chmod`, `encrypt_file`, `decrypt_file` | ser o dono ou administrador |
+| `chmod`, `setfacl`, `encrypt_file`, `decrypt_file` | ser o dono ou administrador |
 | `disk_inspect`, `disk_search`, `disk_corrupt`, `disk_tamper`, `antivirus_scan` | administrador |
 | `chown` mudando o dono, `fs_format`, `fs_compact`, `fs_status` | administrador |
 | `chown :grupo` (só o grupo) | ser o dono e membro do grupo de destino, ou administrador |
@@ -656,6 +659,46 @@ erro: permissão negada: bob não tem permissão de execução (travessia) em
 
 Caminhos alternativos (relativos, com `..`, `.` ou barras repetidas) passam
 pela mesma resolução e pelas mesmas checagens.
+
+### ACL (listas de controle de acesso)
+
+Os bits rwx só distinguem três classes. Para dar acesso a **uma pessoa**
+específica sem mudar o grupo do arquivo, existe a ACL, no modelo POSIX.1e
+(o do `setfacl`/`getfacl` do Linux):
+
+- **usuário nomeado** (`u:carol:r--`) e **grupo nomeado** (`g:auditoria:r-x`):
+  entradas extras, além do dono, do grupo dono e de outros;
+- **máscara** (`m::r--`): o máximo que qualquer entrada da classe de grupo
+  (usuários nomeados, grupo dono e grupos nomeados) pode conceder. Ela é
+  recalculada como a união dessas entradas a cada `setfacl -m`, como no
+  Linux, e pode ser restringida depois com `m::`.
+
+Com ACL, a decisão consulta, em ordem: dono (a máscara não se aplica) →
+usuário nomeado → grupos (o dono e os nomeados de que a pessoa faz parte;
+basta um conceder, e se algum casou mas nenhum concede, **não** cai em
+"outros") → outros. Um nó com ACL aparece com `+` no modo (`-rw-r-----+`),
+e a mensagem de negação mostra a classe e a máscara:
+
+```text
+alice@simso:/> setfacl -m u:carol:rw- /projetos/plano.txt
+alice@simso:/> setfacl -m m::r-- /projetos/plano.txt
+alice@simso:/> getfacl /projetos/plano.txt
+# arquivo: /projetos/plano.txt
+# dono: alice
+# grupo: dev
+user::rw-
+user:carol:rw-          #efetivo: r--
+group::r--
+mask::r--
+other::---
+carol@simso:/> write_file /projetos/plano.txt "x"
+erro: permissão negada: carol não tem permissão de escrita em /projetos/plano.txt
+(classe aplicada: usuário nomeado (ACL); modo -rw-r-----+; máscara r--)
+```
+
+A ACL acompanha o nó num `mv` e some com ele no `delete`. Diferente do
+Linux, `chmod` continua alterando os bits do grupo dono e não a máscara, que
+é guardada à parte.
 
 ### Modo núcleo
 
@@ -1338,8 +1381,10 @@ As simplificações e o que não foi implementado, por etapa:
 - Segurança:
   - é didática: protege o estado simulado dentro do processo, não dados
     reais (ver o aviso em "Segurança");
-  - não há bits especiais (setuid, setgid, sticky), ACLs, `umask` nem
-    modo simbólico no `chmod` (`u+x`): só octal;
+  - não há bits especiais (setuid, setgid, sticky), `umask` nem modo
+    simbólico no `chmod` (`u+x`): só octal;
+  - a ACL não tem entradas *default* (herança para o que for criado dentro
+    de um diretório);
   - não há `su`/`sudo`: trocar de usuário é um novo `login`;
   - não há remoção de usuários ou grupos nem retirada de membros;
   - as credenciais (grupos) são fixadas no login; o bloqueio de conta é

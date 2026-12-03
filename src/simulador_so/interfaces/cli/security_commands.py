@@ -23,7 +23,8 @@ from simulador_so.interfaces.cli.fs_commands import (
 )
 from simulador_so.interfaces.cli.fs_renderer import block_ranges, plural, render_size
 from simulador_so.security.identity import UserInfo
-from simulador_so.security.permissions import format_mode
+from simulador_so.security.permissions import format_bits, format_mode
+from simulador_so.security.service import AclListing
 
 
 def _password(context: CommandContext, given: str | None, prompt: str) -> str:
@@ -201,6 +202,72 @@ def _chown(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     return CommandResult.of(f"dono de {args.caminho}: {owner}:{group}")
 
 
+def _configure_setfacl(parser: argparse.ArgumentParser) -> None:
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument(
+        "-m",
+        dest="definir",
+        metavar="ENTRADA",
+        help="define u:usuário:rwx, g:grupo:rwx ou a máscara m::rwx",
+    )
+    action.add_argument(
+        "-x", dest="remover", metavar="ENTRADA", help="remove u:usuário ou g:grupo"
+    )
+    action.add_argument(
+        "-b", dest="apagar", action="store_true", help="apaga a ACL inteira"
+    )
+    parser.add_argument("caminho")
+
+
+def _setfacl(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    security, cwd = simulator.security, simulator.session.cwd
+    if args.definir is not None:
+        listing = security.setfacl(args.caminho, args.definir, cwd)
+    elif args.remover is not None:
+        listing = security.setfacl_remove(args.caminho, args.remover, cwd)
+    else:
+        listing = security.setfacl_clear(args.caminho, cwd)
+    return CommandResult.of(*render_acl(listing))
+
+
+def _configure_getfacl(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("caminho")
+
+
+def _getfacl(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    listing = simulator.security.getfacl(args.caminho, simulator.session.cwd)
+    return CommandResult.of(*render_acl(listing))
+
+
+def render_acl(listing: AclListing) -> list[str]:
+    """Formato do ``getfacl``, com o efetivo quando a máscara corta bits."""
+    mode = listing.mode
+    lines = [
+        f"# arquivo: {listing.path}",
+        f"# dono: {listing.owner}",
+        f"# grupo: {listing.group}",
+        f"user::{format_bits(mode >> 6 & 7)}",
+    ]
+
+    def entry(label: str, bits: int) -> str:
+        text = f"{label}:{format_bits(bits)}"
+        if listing.extended and bits & ~listing.mask & 7:
+            text = f"{text:<24}#efetivo: {format_bits(bits & listing.mask)}"
+        return text
+
+    lines += [entry(f"user:{name}", bits) for name, bits in listing.users]
+    lines.append(entry("group:", mode >> 3 & 7))
+    lines += [entry(f"group:{name}", bits) for name, bits in listing.groups]
+    if listing.extended:
+        lines.append(f"mask::{format_bits(listing.mask)}")
+    lines.append(f"other::{format_bits(mode & 7)}")
+    if not listing.extended:
+        lines.append("(sem ACL: valem só os bits rwx)")
+    return lines
+
+
 def _configure_audit(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--last", type=positive_int_argument, help="só as N entradas mais recentes"
@@ -266,6 +333,20 @@ def register(registry: CommandRegistry) -> None:
             "altera as permissões rwx (dono ou administrador)",
             _chmod,
             _configure_chmod,
+        ),
+        Command(
+            "setfacl",
+            group,
+            "define ou remove entradas da ACL (usuários e grupos nomeados)",
+            _setfacl,
+            _configure_setfacl,
+        ),
+        Command(
+            "getfacl",
+            group,
+            "mostra a ACL: dono, grupo, entradas nomeadas, máscara e outros",
+            _getfacl,
+            _configure_getfacl,
         ),
         Command(
             "chown",

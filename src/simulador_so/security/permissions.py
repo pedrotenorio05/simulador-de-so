@@ -10,6 +10,17 @@ Só uma classe é consultada: um dono sem permissão de escrita não ganha
 escrita por também ser do grupo. **Administradores** (root e membros do
 grupo ``admin``) e o **modo núcleo** do simulador têm acesso total.
 
+ACL (POSIX.1e, como ``setfacl``/``getfacl`` no Linux): além dos bits, um nó
+pode ter entradas para **usuários nomeados** e **grupos nomeados**, limitadas
+por uma **máscara**. Com ACL, a ordem passa a ser:
+
+1. dono → bits do dono (a máscara não se aplica);
+2. usuário nomeado na ACL → a entrada dele, filtrada pela máscara;
+3. grupo dono ou grupos nomeados de que quem pede faz parte → basta **um**
+   deles conceder (cada um filtrado pela máscara); se algum casou e nenhum
+   concede, nega sem olhar "outros";
+4. outros → bits de outros.
+
 Semântica em diretórios:
 
 - ``r`` (leitura): listar os nomes das entradas (``tree``);
@@ -49,6 +60,8 @@ class AccessClass(Enum):
     OWNER = "dono"
     GROUP = "grupo"
     OTHERS = "outros"
+    NAMED_USER = "usuário nomeado (ACL)"
+    NAMED_GROUP = "grupo nomeado (ACL)"
     ADMIN = "administrador"
     KERNEL = "modo núcleo"
 
@@ -71,30 +84,146 @@ KERNEL = Credentials(
 
 
 @dataclass(frozen=True, slots=True)
+class Acl:
+    """Entradas extras de uma ACL: (id, bits rwx) de usuários e grupos.
+
+    ``mask`` limita tudo o que é da classe de grupo (grupo dono, usuários e
+    grupos nomeados). Uma ACL sem entradas equivale a não ter ACL.
+    """
+
+    users: tuple[tuple[int, int], ...] = ()
+    groups: tuple[tuple[int, int], ...] = ()
+    mask: int = 0
+
+    @property
+    def empty(self) -> bool:
+        return not self.users and not self.groups
+
+    def user(self, uid: int) -> int | None:
+        return next((bits for who, bits in self.users if who == uid), None)
+
+    def with_entry(
+        self, kind: str, principal: int, bits: int, group_bits: int
+    ) -> "Acl":
+        """Nova ACL com a entrada definida e a máscara recalculada."""
+        users, groups = dict(self.users), dict(self.groups)
+        (users if kind == "user" else groups)[principal] = _bits(bits)
+        return Acl._build(users, groups, group_bits)
+
+    def without_entry(self, kind: str, principal: int, group_bits: int) -> "Acl":
+        users, groups = dict(self.users), dict(self.groups)
+        table = users if kind == "user" else groups
+        if principal not in table:
+            raise InvalidArgument("a ACL não tem essa entrada")
+        del table[principal]
+        return Acl._build(users, groups, group_bits)
+
+    def with_mask(self, mask: int) -> "Acl":
+        if self.empty:
+            raise InvalidArgument("a máscara só existe com entradas na ACL")
+        return Acl(self.users, self.groups, _bits(mask))
+
+    @staticmethod
+    def _build(users: dict[int, int], groups: dict[int, int], group_bits: int) -> "Acl":
+        # Como o setfacl: a máscara passa a ser a união da classe de grupo.
+        mask = group_bits
+        for bits in (*users.values(), *groups.values()):
+            mask |= bits
+        if not users and not groups:
+            return Acl()
+        return Acl(tuple(sorted(users.items())), tuple(sorted(groups.items())), mask)
+
+
+def _bits(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 7:
+        raise InvalidArgument(f"permissões inválidas: {value!r}")
+    return value
+
+
+NO_ACL = Acl()
+
+
+@dataclass(frozen=True, slots=True)
 class AccessDecision:
     allowed: bool
     access_class: AccessClass
 
 
 def decide(
-    credentials: Credentials, owner: int, group: int, mode: int, wanted: Permission
+    credentials: Credentials,
+    owner: int,
+    group: int,
+    mode: int,
+    wanted: Permission,
+    acl: Acl = NO_ACL,
 ) -> AccessDecision:
-    """Aplica a regra dono → grupo → outros (ou o acesso total de admin/núcleo)."""
+    """Aplica a regra dono → (ACL) → grupo → outros, ou o acesso total de
+    administrador e modo núcleo."""
     if credentials.kernel:
         return AccessDecision(True, AccessClass.KERNEL)
     if credentials.is_admin:
         return AccessDecision(True, AccessClass.ADMIN)
+    want = int(wanted)
     if credentials.uid == owner:
         bits, access_class = (mode >> 6) & 0o7, AccessClass.OWNER
+    elif not acl.empty:
+        return _decide_with_acl(credentials, group, mode, want, acl)
     elif group in credentials.groups:
         bits, access_class = (mode >> 3) & 0o7, AccessClass.GROUP
     else:
         bits, access_class = mode & 0o7, AccessClass.OTHERS
-    return AccessDecision((bits & int(wanted)) == int(wanted), access_class)
+    return AccessDecision((bits & want) == want, access_class)
 
 
-def format_mode(mode: int, *, directory: bool = False) -> str:
-    """``0o750`` → ``rwxr-x---`` (com ``d`` na frente para diretórios)."""
+def _decide_with_acl(
+    credentials: Credentials, group: int, mode: int, want: int, acl: Acl
+) -> AccessDecision:
+    named = acl.user(credentials.uid)
+    if named is not None:
+        allowed = (named & acl.mask & want) == want
+        return AccessDecision(allowed, AccessClass.NAMED_USER)
+    matches: list[tuple[int, AccessClass]] = []
+    if group in credentials.groups:
+        matches.append((((mode >> 3) & 0o7) & acl.mask, AccessClass.GROUP))
+    matches += [
+        (bits & acl.mask, AccessClass.NAMED_GROUP)
+        for gid, bits in acl.groups
+        if gid in credentials.groups
+    ]
+    for bits, access_class in matches:
+        if (bits & want) == want:
+            return AccessDecision(True, access_class)
+    if matches:
+        return AccessDecision(False, matches[0][1])
+    return AccessDecision((mode & 0o7 & want) == want, AccessClass.OTHERS)
+
+
+def format_bits(bits: int) -> str:
+    """``5`` → ``r-x``."""
+    return "".join(c if bits & b else "-" for b, c in ((4, "r"), (2, "w"), (1, "x")))
+
+
+def parse_bits(text: str) -> int:
+    """``"rw-"``, ``"rw"``, ``"r-x"``, ``"-"`` ou um dígito octal → bits rwx."""
+    cleaned = text.strip()
+    if len(cleaned) == 1 and cleaned in "01234567":
+        return int(cleaned)
+    bits = 0
+    for char in cleaned:
+        flag = {"r": 4, "w": 2, "x": 1, "-": 0}.get(char)
+        if flag is None or (flag and bits & flag):
+            raise InvalidArgument(
+                f"permissões inválidas: {text!r} (use letras rwx, como rw- ou r-x)"
+            )
+        bits |= flag
+    if not cleaned or len(cleaned) > 3:
+        raise InvalidArgument(f"permissões inválidas: {text!r} (use rwx, rw-, r-x...)")
+    return bits
+
+
+def format_mode(mode: int, *, directory: bool = False, acl: bool = False) -> str:
+    """``0o750`` → ``rwxr-x---`` (com ``d`` na frente para diretórios e ``+``
+    no fim quando há ACL, como no ``ls -l``)."""
     letters = "".join(
         symbol if mode & bit else "-"
         for bit, symbol in zip(
@@ -103,7 +232,7 @@ def format_mode(mode: int, *, directory: bool = False) -> str:
             strict=True,
         )
     )
-    return ("d" if directory else "-") + letters
+    return ("d" if directory else "-") + letters + ("+" if acl else "")
 
 
 def parse_mode(text: str) -> int:

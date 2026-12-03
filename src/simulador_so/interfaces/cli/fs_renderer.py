@@ -124,7 +124,7 @@ def _tree_label(
 
 def _long_prefix(entry: TreeEntry, names: OwnerNames) -> str:
     owner, group = names(entry.owner, entry.group)
-    mode = format_mode(entry.mode, directory=entry.is_directory)
+    mode = format_mode(entry.mode, directory=entry.is_directory, acl=entry.acl)
     return f"{mode} {owner}:{group} "
 
 
@@ -132,7 +132,7 @@ def render_ownership(info: FileInfo | DirectoryInfo, names: OwnerNames) -> str:
     owner, group = names(info.owner, info.group)
     directory = isinstance(info, DirectoryInfo)
     return (
-        f"permissões: {format_mode(info.mode, directory=directory)} "
+        f"permissões: {format_mode(info.mode, directory=directory, acl=info.acl)} "
         f"({info.mode:03o}); dono: {owner}; grupo: {group}"
     )
 

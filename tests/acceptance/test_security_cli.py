@@ -251,6 +251,16 @@ def test_security_scenario_covers_the_acceptance_items() -> None:
     assert "Plano do projeto" in section(output, "read_file /projetos/plano.txt")
     assert "classe aplicada: grupo; modo -rw-r-----" in output
     assert "carol não tem permissão de execução (travessia) em /projetos" in output
+    # 4. ACL: carol (de fora do grupo) lê pelo usuário nomeado, e a máscara
+    #    corta a escrita
+    assert "user:carol:rw-          #efetivo: r--" in output
+    assert "drwxr-x---+ alice:dev /projetos" in output
+    assert "Plano do projeto" in section(output, "read_file /projetos/plano.txt", 1)
+    assert (
+        "carol não tem permissão de escrita em /projetos/plano.txt (classe "
+        "aplicada: usuário nomeado (ACL); modo -rw-r-----+; máscara r--)"
+    ) in output
+    assert "carol não pode alterar a ACL de /projetos/plano.txt" in output
     # 6. o texto do diário não fica em claro no disco
     assert "não aparece em nenhum bloco" in section(
         output, 'disk_search "combinacao do cofre"'

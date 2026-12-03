@@ -71,9 +71,11 @@ from simulador_so.filesystem.path_resolver import (
 )
 from simulador_so.security.permissions import (
     KERNEL,
+    Acl,
     Credentials,
     Permission,
     decide,
+    format_bits,
     format_mode,
 )
 
@@ -103,6 +105,7 @@ class FileInfo:
     encrypted: bool = False
     stored_size: int = 0
     """Bytes gravados nos blocos (com a cifra, inclui nonce e etiqueta)."""
+    acl: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +118,7 @@ class DirectoryInfo:
     owner: int = 0
     group: int = 0
     mode: int = 0o755
+    acl: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +158,7 @@ class TreeEntry:
     mode: int = 0o755
     denied: bool = False
     encrypted: bool = False
+    acl: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -692,6 +697,69 @@ class FileSystemService:
         self._publish("mode_changed", path=node.path, previous=previous, mode=mode)
         return previous
 
+    # --- ACL ------------------------------------------------------------------
+
+    def get_acl(self, path: str, *, cwd: Directory | None = None) -> FileSystemNode:
+        """Nó com dono, grupo, modo e ACL (como ``getfacl``; exige só travessia)."""
+        return self.resolve(path, cwd)
+
+    def set_acl_entry(
+        self,
+        path: str,
+        kind: str,
+        principal: int,
+        bits: int,
+        *,
+        cwd: Directory | None = None,
+    ) -> Acl:
+        """Define a entrada de um usuário (``kind="user"``) ou grupo nomeado e
+        recalcula a máscara (só o dono ou um administrador)."""
+        node = self._acl_target(path, kind, cwd)
+        return self._replace_acl(
+            node, node.acl.with_entry(kind, principal, bits, (node.mode >> 3) & 0o7)
+        )
+
+    def remove_acl_entry(
+        self, path: str, kind: str, principal: int, *, cwd: Directory | None = None
+    ) -> Acl:
+        node = self._acl_target(path, kind, cwd)
+        return self._replace_acl(
+            node, node.acl.without_entry(kind, principal, (node.mode >> 3) & 0o7)
+        )
+
+    def set_acl_mask(
+        self, path: str, bits: int, *, cwd: Directory | None = None
+    ) -> Acl:
+        """Restringe a máscara: limita usuários nomeados e toda a classe de grupo."""
+        node = self._acl_target(path, "mask", cwd)
+        return self._replace_acl(node, node.acl.with_mask(bits))
+
+    def clear_acl(self, path: str, *, cwd: Directory | None = None) -> Acl:
+        """Remove a ACL inteira; voltam a valer só os bits rwx."""
+        node = self._acl_target(path, "mask", cwd)
+        return self._replace_acl(node, Acl())
+
+    def _acl_target(
+        self, path: str, kind: str, cwd: Directory | None
+    ) -> FileSystemNode:
+        if kind not in ("user", "group", "mask"):
+            raise InvalidArgument(f"tipo de entrada de ACL inválido: {kind!r}")
+        credentials = self._current()
+        node = self._resolver.resolve(path, cwd, self._traverse(credentials))
+        self._require_owner(node, credentials, "alterar a ACL de")
+        return node
+
+    def _replace_acl(self, node: FileSystemNode, acl: Acl) -> Acl:
+        node.acl = acl
+        self._publish(
+            "acl_changed",
+            path=node.path,
+            users=len(acl.users),
+            groups=len(acl.groups),
+            mask=acl.mask,
+        )
+        return acl
+
     def chown(
         self,
         path: str,
@@ -754,15 +822,20 @@ class FileSystemService:
     def _require(
         self, node: FileSystemNode, wanted: Permission, credentials: Credentials
     ) -> None:
-        decision = decide(credentials, node.owner, node.group, node.mode, wanted)
+        decision = decide(
+            credentials, node.owner, node.group, node.mode, wanted, node.acl
+        )
         if not decision.allowed:
-            mode = format_mode(node.mode, directory=isinstance(node, Directory))
+            mode = format_mode(
+                node.mode, directory=isinstance(node, Directory), acl=not node.acl.empty
+            )
+            mask = "" if node.acl.empty else f"; máscara {format_bits(node.acl.mask)}"
             self._deny(
                 node,
                 credentials,
                 f"{credentials.name} não tem permissão de {wanted.label} em "
                 f"{node.path} (classe aplicada: {decision.access_class.value}; "
-                f"modo {mode})",
+                f"modo {mode}{mask})",
                 permission=wanted.label,
             )
 
@@ -891,6 +964,7 @@ class FileSystemService:
             mode=file.mode,
             encrypted=file.encrypted,
             stored_size=file.size,
+            acl=not file.acl.empty,
         )
 
     def _mkdir_parents(
@@ -1047,11 +1121,15 @@ def _tree_entry(
             node.group,
             node.mode,
             encrypted=node.encrypted,
+            acl=not node.acl.empty,
         )
     assert isinstance(node, Directory)
     wanted = Permission.READ | Permission.EXECUTE
     allowed = (
-        root or decide(credentials, node.owner, node.group, node.mode, wanted).allowed
+        root
+        or decide(
+            credentials, node.owner, node.group, node.mode, wanted, node.acl
+        ).allowed
     )
     children: tuple[TreeEntry, ...] = ()
     if allowed:
@@ -1069,6 +1147,7 @@ def _tree_entry(
         node.group,
         node.mode,
         denied=not allowed,
+        acl=not node.acl.empty,
     )
 
 
@@ -1082,4 +1161,5 @@ def _directory_info(directory: Directory) -> DirectoryInfo:
         owner=directory.owner,
         group=directory.group,
         mode=directory.mode,
+        acl=not directory.acl.empty,
     )

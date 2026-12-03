@@ -1,7 +1,7 @@
 # Etapa 3 — Segurança e proteção (§6.7)
 #
 # Mostra, em ordem: usuários e senhas (1, 2), operações administrativas (3),
-# a matriz rwx (4), negações sem efeito (5), criptografia em repouso (6, 7)
+# a matriz rwx e a ACL (4), negações sem efeito (5), criptografia em repouso (6, 7)
 # e a auditoria de integridade (8).
 
 # --- usuários e grupos (root começa sem senha: definimos uma) ---------------
@@ -44,6 +44,19 @@ tree -l /
 !fs_status
 !audit_log
 !disk_inspect 2
+
+# --- ACL (4): carol, de fora do grupo, ganha acesso só a este arquivo -------
+# Como no setfacl do Linux: entrada de usuário nomeado, limitada pela máscara.
+login alice --password segredo-alice
+setfacl -m u:carol:rw- /projetos/plano.txt
+setfacl -m u:carol:--x /projetos
+setfacl -m m::r-- /projetos/plano.txt
+getfacl /projetos/plano.txt
+tree -l /projetos
+login carol --password segredo-carol
+read_file /projetos/plano.txt
+!write_file /projetos/plano.txt "carol passou por aqui"
+!setfacl -b /projetos/plano.txt
 
 # --- criptografia em repouso (6) -------------------------------------------
 login alice --password segredo-alice

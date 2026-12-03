@@ -23,6 +23,7 @@ def snapshot(fs: FileSystemService) -> Snapshot:
                     node.inode,
                     node.metadata.created_at,
                     node.metadata.modified_at,
+                    (node.owner, node.group, node.mode, node.acl),
                 )
             )
             for name in sorted(node.children):
@@ -39,6 +40,7 @@ def snapshot(fs: FileSystemService) -> Snapshot:
                     node.extent,
                     node.metadata.created_at,
                     node.metadata.modified_at,
+                    (node.owner, node.group, node.mode, node.acl),
                 )
             )
 

@@ -14,6 +14,7 @@ Regras:
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from simulador_so.config import SecurityConfig
 from simulador_so.domain.clock import SimulationClock
@@ -41,12 +42,30 @@ from simulador_so.security.identity import (
     validate_principal_name,
 )
 from simulador_so.security.integrity import Antivirus, IntegrityMonitor, ScanReport
-from simulador_so.security.permissions import Credentials, parse_mode
+from simulador_so.security.permissions import Credentials, parse_bits, parse_mode
 
 ALLOWED = AuditOutcome.ALLOWED
 HOME_ROOT = "/home"
 HOME_MODE = 0o700
 ANONYMOUS = "anônimo"
+
+
+@dataclass(frozen=True, slots=True)
+class AclListing:
+    """ACL de um nó com nomes no lugar dos ids (saída de ``getfacl``)."""
+
+    path: str
+    directory: bool
+    owner: str
+    group: str
+    mode: int
+    users: tuple[tuple[str, int], ...]
+    groups: tuple[tuple[str, int], ...]
+    mask: int
+
+    @property
+    def extended(self) -> bool:
+        return bool(self.users or self.groups)
 
 
 class SecurityService:
@@ -278,6 +297,58 @@ class SecurityService:
         )
         return owner, group
 
+    # --- ACL ----------------------------------------------------------------------
+
+    def getfacl(self, path: str, cwd: Directory | None) -> AclListing:
+        node = self._filesystem.get_acl(path, cwd=cwd)
+        acl = node.acl
+        return AclListing(
+            path=node.path,
+            directory=isinstance(node, Directory),
+            owner=self._identity.user_name(node.owner),
+            group=self._identity.group_name(node.group),
+            mode=node.mode,
+            users=tuple((self._identity.user_name(u), b) for u, b in acl.users),
+            groups=tuple((self._identity.group_name(g), b) for g, b in acl.groups),
+            mask=acl.mask,
+        )
+
+    def setfacl(self, path: str, spec: str, cwd: Directory | None) -> AclListing:
+        """``spec``: ``u:nome:rwx``, ``g:nome:r-x`` ou ``m::r--`` (máscara)."""
+        kind, name, bits_text = _split_acl_spec(spec, with_bits=True)
+        bits = parse_bits(bits_text)
+        if kind == "mask":
+            self._filesystem.set_acl_mask(path, bits, cwd=cwd)
+        else:
+            principal = self._principal(kind, name)
+            self._filesystem.set_acl_entry(path, kind, principal, bits, cwd=cwd)
+        return self._acl_changed(path, cwd, f"definir {spec}")
+
+    def setfacl_remove(self, path: str, spec: str, cwd: Directory | None) -> AclListing:
+        """``spec``: ``u:nome`` ou ``g:nome``."""
+        kind, name, _ = _split_acl_spec(spec, with_bits=False)
+        if kind == "mask":
+            raise InvalidArgument("a máscara não se remove; use -b para apagar a ACL")
+        principal = self._principal(kind, name)
+        self._filesystem.remove_acl_entry(path, kind, principal, cwd=cwd)
+        return self._acl_changed(path, cwd, f"remover {spec}")
+
+    def setfacl_clear(self, path: str, cwd: Directory | None) -> AclListing:
+        self._filesystem.clear_acl(path, cwd=cwd)
+        return self._acl_changed(path, cwd, "apagar a ACL")
+
+    def _principal(self, kind: str, name: str) -> int:
+        if kind == "user":
+            return self._identity.user(name).uid
+        return self._identity.group(name).gid
+
+    def _acl_changed(self, path: str, cwd: Directory | None, detail: str) -> AclListing:
+        listing = self.getfacl(path, cwd)
+        self._audit.record(
+            self.current_name(), "setfacl", listing.path, AuditOutcome.ALLOWED, detail
+        )
+        return listing
+
     # --- criptografia, blocos brutos e antivírus --------------------------------
 
     def encrypt_file(self, path: str, cwd: Directory | None) -> FileInfo:
@@ -413,3 +484,23 @@ class SecurityService:
             AuditOutcome.DENIED,
             str(data.get("reason", "")),
         )
+
+
+_ACL_KINDS = {"u": "user", "user": "user", "g": "group", "group": "group"}
+_ACL_KINDS |= {"m": "mask", "mask": "mask"}
+
+
+def _split_acl_spec(spec: str, *, with_bits: bool) -> tuple[str, str, str]:
+    """``u:bob:rw-`` → ``("user", "bob", "rw-")``."""
+    parts = spec.split(":")
+    expected = 3 if with_bits else 2
+    usage = (
+        "u:usuário:rwx, g:grupo:rwx ou m::rwx" if with_bits else "u:usuário ou g:grupo"
+    )
+    if len(parts) != expected or parts[0] not in _ACL_KINDS:
+        raise InvalidArgument(f"entrada de ACL inválida: {spec!r} (use {usage})")
+    kind = _ACL_KINDS[parts[0]]
+    name = parts[1]
+    if (kind == "mask") != (name == ""):
+        raise InvalidArgument(f"entrada de ACL inválida: {spec!r} (use {usage})")
+    return kind, name, parts[2] if with_bits else ""
