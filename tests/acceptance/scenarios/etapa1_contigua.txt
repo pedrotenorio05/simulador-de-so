@@ -1,5 +1,4 @@
-# Etapa 1 — Sistema de arquivos: alocação contígua, fragmentação externa e
-# compactação.
+# Etapa 1 — Sistema de arquivos: alocação contígua, fragmentação externa e compactação.
 # Executar com:
 #   python -m simulador_so --script tests/acceptance/scenarios/etapa1_contigua.txt
 #

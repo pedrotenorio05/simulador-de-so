@@ -35,6 +35,32 @@ Para ver tudo funcionando de uma vez:
 python -m simulador_so --script tests/acceptance/scenarios/integracao_completa.txt
 ```
 
+## Versão web (sem instalar nada)
+
+**Acesse: <https://pedrotenorio05.github.io/simulador-de-so/>**
+
+A página roda o **mesmo código Python** deste repositório dentro do
+navegador, com o [Pyodide](https://pyodide.org) (Python compilado para
+WebAssembly). Não há servidor: o simulador executa no seu computador, e o
+estado some ao fechar a aba.
+
+- Um terminal igual ao da CLI: digite os comandos, use ↑/↓ para o histórico.
+- Botões para rodar cada cenário de demonstração, num simulador novo; depois
+  dele, a sessão continua a partir daquele estado.
+- Diferenças: `login` e `passwd` exigem `--password` (não há leitura sem
+  eco), e o PBKDF2 usa 60 mil iterações em vez de 600 mil, porque o
+  WebAssembly é mais lento. O algoritmo é o mesmo.
+
+Como é publicada: a cada push na `main`, o GitHub Actions
+([`.github/workflows/site.yml`](.github/workflows/site.yml)) roda ruff, mypy e
+pytest; se tudo passar, `web/build.py` monta o site (a página, o pacote em
+`.zip` e os cenários) e o publica no GitHub Pages. Para ver localmente:
+
+```bash
+python web/build.py              # gera a pasta _site/
+python -m http.server -d _site   # abra http://localhost:8000
+```
+
 ## Requisitos
 
 - Python **3.11 ou superior**.

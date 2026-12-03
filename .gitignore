@@ -21,3 +21,6 @@ env/
 .vscode/
 .idea/
 .DS_Store
+
+# Site gerado pelo web/build.py
+_site/

@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador de Sistema Operacional</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #161d24;
+    --line: #26313b;
+    --text: #d7dee5;
+    --muted: #8a98a6;
+    --accent: #5cc8a8;
+    --error: #f2777a;
+    --echo: #e6c07b;
+    --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); font-family: var(--sans);
+    display: grid; grid-template-rows: auto 1fr; min-height: 100vh;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  header a { color: var(--accent); font-size: 13px; margin-left: auto; }
+  main { display: grid; grid-template-columns: 270px 1fr; min-height: 0; }
+  aside {
+    border-right: 1px solid var(--line); padding: 14px; overflow-y: auto;
+    background: var(--panel);
+  }
+  aside h2 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--muted); margin: 14px 0 8px;
+  }
+  aside h2:first-child { margin-top: 0; }
+  aside p { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin: 0 0 8px; }
+  button {
+    font: inherit; color: var(--text); background: transparent; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .scenario {
+    display: block; width: 100%; text-align: left; padding: 7px 9px;
+    margin-bottom: 6px; font-size: 12.5px; line-height: 1.3;
+  }
+  .scenario small { display: block; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-family: var(--mono); font-size: 12px; padding: 4px 7px; }
+  .terminal { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; }
+  .status {
+    display: flex; align-items: center; gap: 10px; padding: 8px 16px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line);
+  }
+  .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--echo); }
+  .status.ready .dot { background: var(--accent); }
+  .status.failed .dot { background: var(--error); }
+  .status .actions { margin-left: auto; display: flex; gap: 6px; }
+  .status .actions button { font-size: 12px; padding: 3px 8px; }
+  #out {
+    margin: 0; padding: 14px 16px; overflow-y: auto; font-family: var(--mono);
+    font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+  }
+  #out .echo { color: var(--echo); }
+  #out .err { color: var(--error); }
+  #out .info { color: var(--muted); }
+  form {
+    display: flex; gap: 8px; align-items: center; padding: 10px 16px;
+    border-top: 1px solid var(--line); background: var(--panel);
+  }
+  #prompt { font-family: var(--mono); font-size: 13px; color: var(--accent); white-space: nowrap; }
+  #cmd {
+    flex: 1; background: transparent; border: none; outline: none; color: var(--text);
+    font-family: var(--mono); font-size: 13px;
+  }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    aside { border-right: none; border-bottom: 1px solid var(--line); max-height: 38vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Simulador de Sistema Operacional</h1>
+  <span class="meta">Pedro Henrique Tenório Costa · Sistemas Operacionais · UFRPE · Prof. Douglas Veras e Silva</span>
+  <a href="https://github.com/pedrotenorio05/simulador-de-so" target="_blank" rel="noopener">código no GitHub ↗</a>
+</header>
+<main>
+  <aside>
+    <h2>Como funciona</h2>
+    <p>O simulador é o mesmo código Python do repositório, executado no seu navegador pelo Pyodide (Python em WebAssembly). Nada é instalado e nada vai para um servidor.</p>
+    <h2>Cenários de demonstração</h2>
+    <p>Cada cenário começa um simulador novo e mostra a saída comando a comando. Depois, você continua digitando a partir daquele estado.</p>
+    <div id="scenarios"><p>carregando…</p></div>
+    <h2>Comandos rápidos</h2>
+    <div class="chips" id="chips"></div>
+    <h2>Dicas</h2>
+    <p>↑ e ↓ percorrem o histórico. <code>help &lt;comando&gt;</code> detalha um comando. Senhas vão em <code>--password</code>.</p>
+  </aside>
+  <section class="terminal">
+    <div class="status" id="status">
+      <span class="dot"></span><span id="status-text">Baixando o Python (Pyodide)…</span>
+      <span class="actions">
+        <button id="clear" type="button">limpar tela</button>
+        <button id="reset" type="button" disabled>reiniciar simulador</button>
+      </span>
+    </div>
+    <pre id="out" aria-live="polite"></pre>
+    <form id="form" autocomplete="off">
+      <span id="prompt">…</span>
+      <input id="cmd" spellcheck="false" autocapitalize="off" disabled placeholder="aguarde o carregamento">
+    </form>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
+<script>
+  const QUICK = ["help", "tree -l", "fs_status -d", "disk_status", "user_list",
+    "mem_status", "mem_stats", "proc_list", "proc_timeline", "proc_metrics", "sim_status"];
+  const out = document.getElementById("out");
+  const cmd = document.getElementById("cmd");
+  const promptEl = document.getElementById("prompt");
+  const status = document.getElementById("status");
+  const statusText = document.getElementById("status-text");
+  const resetButton = document.getElementById("reset");
+  let session = null;
+  let busy = false;
+  const history = [];
+  let cursor = 0;
+
+  function write(text, cls) {
+    const span = document.createElement("span");
+    if (cls) span.className = cls;
+    span.textContent = text.endsWith("\n") ? text : text + "\n";
+    out.appendChild(span);
+    out.scrollTop = out.scrollHeight;
+  }
+
+  function writeOutput(text) {
+    for (const line of text.split("\n")) {
+      if (line.startsWith("> ")) write(line, "echo");
+      else if (line.startsWith("erro:")) write(line, "err");
+      else if (line.startsWith("# cenário")) write(line, "info");
+      else write(line);
+    }
+  }
+
+  function setStatus(text, state) {
+    statusText.textContent = text;
+    status.className = "status" + (state ? " " + state : "");
+  }
+
+  function setBusy(value) {
+    busy = value;
+    cmd.disabled = value || !session;
+    resetButton.disabled = value || !session;
+    document.querySelectorAll("button.scenario, button.chip").forEach(b => b.disabled = value || !session);
+    if (!value && session) cmd.focus();
+  }
+
+  function nextFrame() {
+    return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  }
+
+  async function runLine(line) {
+    if (!session || busy) return;
+    write(promptEl.textContent + session.echo(line), "echo");
+    if (line.trim()) { history.push(line); }
+    cursor = history.length;
+    setBusy(true);
+    await nextFrame();
+    try {
+      const result = session.run(line);
+      if (result) writeOutput(result);
+    } catch (error) {
+      write("erro interno: " + error, "err");
+    }
+    promptEl.textContent = session.prompt();
+    setBusy(false);
+  }
+
+  async function runScenario(file, title) {
+    if (!session || busy) return;
+    setBusy(true);
+    write(`\n# rodando ${title} (${file}) num simulador novo…`, "info");
+    await nextFrame();
+    try {
+      const text = await (await fetch("cenarios/" + file)).text();
+      writeOutput(session.run_script.callKwargs(text, { source: file }));
+    } catch (error) {
+      write("erro ao rodar o cenário: " + error, "err");
+    }
+    promptEl.textContent = session.prompt();
+    setBusy(false);
+  }
+
+  document.getElementById("form").addEventListener("submit", event => {
+    event.preventDefault();
+    const line = cmd.value;
+    cmd.value = "";
+    runLine(line);
+  });
+
+  cmd.addEventListener("keydown", event => {
+    if (event.key === "ArrowUp" && cursor > 0) {
+      cursor -= 1; cmd.value = history[cursor]; event.preventDefault();
+    } else if (event.key === "ArrowDown") {
+      cursor = Math.min(cursor + 1, history.length);
+      cmd.value = history[cursor] ?? ""; event.preventDefault();
+    } else if (event.key === "l" && event.ctrlKey) {
+      out.textContent = ""; event.preventDefault();
+    }
+  });
+
+  document.getElementById("clear").addEventListener("click", () => {
+    out.textContent = ""; cmd.focus();
+  });
+
+  resetButton.addEventListener("click", () => {
+    if (!session || busy) return;
+    out.textContent = "";
+    writeOutput(session.reset());
+    promptEl.textContent = session.prompt();
+    cmd.focus();
+  });
+
+  for (const command of QUICK) {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "chip"; button.textContent = command;
+    button.disabled = true;
+    button.addEventListener("click", () => runLine(command));
+    document.getElementById("chips").appendChild(button);
+  }
+
+  async function loadScenarios() {
+    const box = document.getElementById("scenarios");
+    try {
+      const list = await (await fetch("cenarios.json")).json();
+      box.textContent = "";
+      for (const item of list) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "scenario"; button.disabled = true;
+        const title = item.titulo.replace(/\s*\(§[^)]*\)\s*$/, "");
+        button.textContent = title;
+        const small = document.createElement("small");
+        small.textContent = item.arquivo;
+        button.appendChild(small);
+        button.addEventListener("click", () => runScenario(item.arquivo, title));
+        box.appendChild(button);
+      }
+    } catch (error) {
+      box.innerHTML = "<p>não foi possível carregar a lista de cenários</p>";
+    }
+  }
+
+  async function start() {
+    loadScenarios();
+    try {
+      const pyodide = await loadPyodide();
+      setStatus("Instalando a biblioteca cryptography (AES-GCM)…");
+      await pyodide.loadPackage("cryptography");
+      setStatus("Carregando o simulador…");
+      const zip = await (await fetch("simulador_so.zip")).arrayBuffer();
+      pyodide.unpackArchive(zip, "zip", { extractDir: "/home/pyodide/app" });
+      pyodide.runPython(`
+import sys
+sys.path.insert(0, "/home/pyodide/app")
+from simulador_so.interfaces.web import WebSession
+session = WebSession()
+`);
+      session = pyodide.globals.get("session");
+      writeOutput(session.banner());
+      promptEl.textContent = session.prompt();
+      setStatus(`Pronto: Python ${pyodide.runPython("import sys; sys.version.split()[0]")} no navegador`, "ready");
+      cmd.placeholder = "digite um comando (ex.: help) e tecle Enter";
+      setBusy(false);
+    } catch (error) {
+      setStatus("Falha ao carregar o simulador (veja a mensagem abaixo)", "failed");
+      write(String(error), "err");
+      write("Dica: use um navegador atualizado (Chrome, Edge, Firefox ou Safari) com acesso à internet.", "info");
+    }
+  }
+
+  start();
+</script>
+</body>
+</html>

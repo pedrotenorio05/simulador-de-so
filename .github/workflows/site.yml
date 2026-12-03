@@ -1,0 +1,65 @@
+# Testa o projeto e publica a versão web no GitHub Pages.
+#
+# Roda a cada push na main (e pelo botão "Run workflow" na aba Actions):
+#   1. testes: ruff, mypy --strict e pytest no Python 3.11;
+#   2. site: só se os testes passarem, gera o site com web/build.py e o
+#      publica. O endereço aparece no resumo da execução.
+#
+# Uma vez só, no GitHub: Settings → Pages → Source: "GitHub Actions".
+name: Testes e site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Instalar o projeto e as ferramentas
+        run: pip install -e ".[dev]" mypy
+      - name: Estilo (ruff)
+        run: |
+          ruff check src tests web
+          ruff format --check src tests web
+      - name: Tipos (mypy --strict)
+        run: mypy --strict src
+      - name: Testes (pytest)
+        run: pytest -q
+
+  site:
+    needs: testes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gerar o site
+        run: python web/build.py _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - name: Publicar no GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
