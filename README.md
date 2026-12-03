@@ -193,6 +193,9 @@ de aceitação da etapa).
 | `mem_release <nome>` | libera um segmento (o núcleo não pode ser liberado) |
 | `mem_compact` | compacta a região reservada, movendo só os segmentos realocáveis |
 | `mem_fit <first-fit\|best-fit>` | escolhe como a região reservada procura um intervalo livre |
+| `mem_seg_create <dono> <nome:tamanho[:ro]>...` | cria uma tabela de segmentos (base e limite) na região reservada; `ro` = somente leitura |
+| `mem_seg_access <dono> <segmento> <deslocamento> [--write]` | traduz `(segmento, deslocamento)` para `base + deslocamento`, com checagem de limite e proteção |
+| `mem_seg_table <dono>` / `mem_seg_free <dono>` | mostra / libera a tabela (processos: `P<pid>`) |
 | `mem_create <pid> <tamanho>` | cria o espaço de endereçamento paginado de um processo (nenhuma página residente) |
 | `mem_destroy <pid>` | libera as molduras e os slots de swap do processo |
 | `mem_access <pid> <endereço> [--write]` | acessa um endereço lógico (`8200`, `0x2008` ou `8KiB`), tratando page faults |
@@ -204,14 +207,15 @@ de aceitação da etapa).
 | `mem_stats` | acertos, page faults, remoções, page-outs e page-ins, por processo e no total, e fragmentação |
 
 Exemplo completo: [`etapa4_memoria.txt`](tests/acceptance/scenarios/etapa4_memoria.txt)
-(região reservada, tradução, page fault, LRU, swap e E/S; cobre os itens de
-aceitação da etapa).
+(região reservada, tradução, page fault, LRU, swap, E/S e segmentação; cobre
+os itens de aceitação da etapa).
 
 **Etapa 5 — Processos e concorrência**
 
 | Comando | Descrição |
 |---|---|
 | `proc_create <nome> --burst N [--priority P] [--arrival T] [--kind normal\|critical]` | cria um processo com N ms de CPU, chegando T ms depois de agora |
+| `  … [--segments "código:1KiB:ro dados:2KiB"]` | só `critical`: tabela de segmentos com vários segmentos |
 | `  … [--memory TAM] [--refs "0 1 2w"] [--syscall MS:read\|write:ALVO]…` | perfil: memória, páginas acessadas a cada ms de CPU (em ciclo) e E/S depois de MS ms de CPU, numa trilha (`120`) ou bloco (`b40`) |
 | `proc_list` | processos, estados e filas de pronto |
 | `proc_run [--ticks N \| --until T]` | avança a simulação e mostra os eventos; sem opção, até todos concluírem |
@@ -833,6 +837,49 @@ buraco antes de um segmento fixo. Os segmentos são identificados pelo
 número (`#id`), não pelo endereço: a compactação só muda a base, e cada
 movimento é listado e publicado no evento `memory/compacted`.
 
+### Segmentação (processos críticos)
+
+Processos críticos não são paginados: cada parte lógica deles (código,
+dados, pilha) é um **segmento** contíguo na região reservada, descrito por
+uma linha da **tabela de segmentos** do dono, com **base**, **limite** e
+**proteção**. O endereço lógico é o par `(segmento, deslocamento)`:
+
+```text
+físico = base + deslocamento      se 0 ≤ deslocamento < limite
+violação de segmento               se deslocamento ≥ limite ou o segmento não existe
+violação de proteção               se for escrita num segmento somente leitura (ro)
+```
+
+```text
+root@simso:/> mem_seg_create controle código:1KiB:ro dados:2KiB pilha:1KiB
+tabela de segmentos de controle:
+   nº  nome          base     limite  proteção  físico
+    0  código        0x02C00    1024  r-        0x02C00–0x02FFF
+    1  dados         0x03000    2048  rw        0x03000–0x037FF
+    2  pilha         0x03800    1024  rw        0x03800–0x03BFF
+root@simso:/> mem_seg_access controle dados 100
+controle: (1 dados, 100) [leitura] → base 0x03000 + 100 = 0x03064 (limite 2048: ok)
+root@simso:/> mem_seg_access controle dados 2048
+erro: violação de segmento: deslocamento 2048 ≥ limite 2048 do segmento 1 (dados)
+de controle; acesso recusado
+```
+
+- A tabela guarda o **id** do segmento da região, não o endereço. A base é
+  lida na hora da tradução, então a **compactação** move os segmentos e a
+  tradução continua certa: é o papel do registrador de base.
+- A tabela é criada e liberada **inteira** (tudo ou nada): se um segmento não
+  couber, nenhum fica reservado; `mem_release` recusa um segmento que
+  pertence a uma tabela.
+- Um processo `critical` recebe a tabela `P<pid>`: com `--memory`, um
+  segmento `dados`; com `--segments "código:1KiB:ro dados:2KiB"`, um por
+  item. Ela é liberada quando o processo (a última thread) conclui.
+- Cada violação publica o evento `memory/segmentation_fault`.
+
+Paginação × segmentação, no simulador: a paginação usa blocos de tamanho fixo
+(sem fragmentação externa, mas com interna na última página); a segmentação
+usa blocos do tamanho exato de cada parte (sem fragmentação interna, mas com
+externa, que a compactação resolve).
+
 ### Paginação e tradução
 
 Cada processo comum recebe, com `mem_create`, um espaço de endereçamento
@@ -915,6 +962,8 @@ swap, nas últimas trilhas do HDD (as trilhas 180 a 199, num disco de 200).
 Os testes conferem, depois de cada operação de sequências aleatórias:
 
 - a região reservada não tem sobreposições, e livre + ocupado = capacidade;
+- cada linha de tabela de segmentos aponta para um segmento existente, que
+  não está em outra tabela;
 - cada moldura contém no máximo uma página;
 - as tabelas de páginas e o mapa de molduras concordam;
 - cada slot de swap pertence à página que o cita;
@@ -1008,8 +1057,9 @@ a simulação para com `simulação travada`.
   endereçamento paginado (etapa 4), com o próprio PID. A cada ms de CPU, ele
   acessa a próxima página de `--refs`, em ciclo, pelo gerenciador de memória:
   LRU, page faults e swap, com as requisições de swap indo para o disco.
-- Um processo `critical` com `--memory` recebe um segmento contíguo na região
-  reservada, chamado `P<pid>`, e não tem paginação.
+- Um processo `critical` recebe uma **tabela de segmentos** (`P<pid>`) na
+  região reservada e não tem paginação: com `--memory`, um segmento; com
+  `--segments`, vários (ver "Segmentação").
 - A memória é liberada quando o processo conclui.
 - O PID de um processo nunca colide com um espaço criado à mão com
   `mem_create`.
@@ -1421,7 +1471,8 @@ As simplificações e o que não foi implementado, por etapa:
   - o page fault é tratado sem bloquear o processo: as requisições de swap
     vão para a fila do disco, mas o processo continua executando;
   - processos críticos não acessam páginas (a região reservada não é
-    paginada);
+    paginada) e seus acessos a segmentos são feitos com `mem_seg_access`, não
+    pelo perfil do processo;
   - as threads são de núcleo e não há criação dinâmica a partir de outra
     thread em execução; não há semáforos nem variáveis de condição, e o mutex
     não é recursivo;

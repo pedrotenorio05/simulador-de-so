@@ -15,6 +15,7 @@ from simulador_so.interfaces.cli.commands import (
 from simulador_so.interfaces.cli.fs_commands import positive_int_argument, size_argument
 from simulador_so.interfaces.cli.fs_renderer import percent, plural, render_size
 from simulador_so.interfaces.cli.memory_renderer import (
+    address,
     describe_access,
     render_counters,
     render_fragmentation,
@@ -28,6 +29,7 @@ from simulador_so.interfaces.cli.memory_renderer import (
     render_translation,
 )
 from simulador_so.memory.paging import ReplacementPolicy
+from simulador_so.memory.segmentation import SegmentEntry, SegmentSpec
 
 
 def fit_argument(text: str) -> FitStrategy:
@@ -108,6 +110,104 @@ def _mem_reserve(context: CommandContext, args: argparse.Namespace) -> CommandRe
         f"segmento reservado ({report.fit.value}): {render_segment(segment)}",
         f"  livre na região: {render_size(report.total_free)}; maior intervalo "
         f"livre: {render_size(report.largest_free)}",
+    )
+
+
+# --- segmentação ------------------------------------------------------------------
+
+
+def parse_segment_specs(text: str) -> tuple[SegmentSpec, ...]:
+    """``"código:1KiB:ro dados:2KiB pilha:512"`` → especificações."""
+    specs = []
+    for item in text.replace(",", " ").split():
+        parts = item.split(":")
+        if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "ro"):
+            raise InvalidArgument(
+                f"segmento inválido: {item!r} (use nome:tamanho ou nome:tamanho:ro)"
+            )
+        specs.append(SegmentSpec(parts[0], parse_size(parts[1]), len(parts) == 3))
+    if not specs:
+        raise InvalidArgument("informe ao menos um segmento (nome:tamanho)")
+    return tuple(specs)
+
+
+def segments_argument(text: str) -> tuple[SegmentSpec, ...]:
+    try:
+        return parse_segment_specs(text)
+    except InvalidArgument as error:
+        raise argparse.ArgumentTypeError(error.message) from None
+
+
+def render_segment_table(owner: str, table: tuple[SegmentEntry, ...]) -> list[str]:
+    lines = [
+        f"tabela de segmentos de {owner}:",
+        "   nº  nome          base     limite  proteção  físico",
+    ]
+    for e in table:
+        protection = "r-" if e.read_only else "rw"
+        lines.append(
+            f"  {e.number:>3}  {e.name:<12}  {address(e.base)}  {e.limit:>6}  "
+            f"{protection:<8}  {address(e.base)}–{address(e.end - 1)}"
+        )
+    lines.append(
+        "endereço lógico = (segmento, deslocamento); físico = base + deslocamento, "
+        "se deslocamento < limite"
+    )
+    return lines
+
+
+def _configure_seg_create(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("dono", help="nome do dono da tabela (ex.: rt)")
+    parser.add_argument(
+        "segmentos",
+        nargs="+",
+        type=segments_argument,
+        help="nome:tamanho[:ro], ex.: código:1KiB:ro dados:2KiB pilha:512",
+    )
+
+
+def _mem_seg_create(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    specs = tuple(spec for group in args.segmentos for spec in group)
+    table = context.simulator.memory.segmentation.create(args.dono, specs)
+    return CommandResult.of(*render_segment_table(args.dono, table))
+
+
+def _configure_seg_owner(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("dono", help="dono da tabela (P<pid> para processos)")
+
+
+def _mem_seg_table(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    table = context.simulator.memory.segmentation.table(args.dono)
+    return CommandResult.of(*render_segment_table(args.dono, table))
+
+
+def _mem_seg_free(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    table = context.simulator.memory.segmentation.destroy(args.dono)
+    return CommandResult.of(
+        f"tabela de segmentos de {args.dono} liberada "
+        f"({plural(len(table), 'segmento', 'segmentos')})"
+    )
+
+
+def _configure_seg_access(parser: argparse.ArgumentParser) -> None:
+    _configure_seg_owner(parser)
+    parser.add_argument("segmento", help="número ou nome do segmento")
+    parser.add_argument(
+        "deslocamento", type=address_argument, help="dentro do segmento, ex.: 100"
+    )
+    parser.add_argument("--write", action="store_true", help="acesso de escrita")
+
+
+def _mem_seg_access(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    t = context.simulator.memory.segmentation.translate(
+        args.dono, args.segmento, args.deslocamento, write=args.write
+    )
+    e = t.entry
+    kind = "escrita" if t.write else "leitura"
+    return CommandResult.of(
+        f"{t.owner}: ({e.number} {e.name}, {t.offset}) [{kind}] → "
+        f"base {address(e.base)} + {t.offset} = {address(t.physical)} "
+        f"(limite {e.limit}: ok)"
     )
 
 
@@ -341,6 +441,34 @@ def register(registry: CommandRegistry) -> None:
             "mostra a tabela de páginas de um processo",
             _mem_table,
             _pid_argument,
+        ),
+        Command(
+            "mem_seg_create",
+            group,
+            "cria uma tabela de segmentos (base e limite) na região reservada",
+            _mem_seg_create,
+            _configure_seg_create,
+        ),
+        Command(
+            "mem_seg_table",
+            group,
+            "mostra a tabela de segmentos de um dono (ex.: P3)",
+            _mem_seg_table,
+            _configure_seg_owner,
+        ),
+        Command(
+            "mem_seg_access",
+            group,
+            "traduz (segmento, deslocamento) com checagem de limite e proteção",
+            _mem_seg_access,
+            _configure_seg_access,
+        ),
+        Command(
+            "mem_seg_free",
+            group,
+            "libera todos os segmentos de uma tabela",
+            _mem_seg_free,
+            _configure_seg_owner,
         ),
         Command("mem_frames", group, "mostra as molduras e o swap", _mem_frames),
         Command(

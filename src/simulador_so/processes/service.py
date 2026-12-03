@@ -85,6 +85,7 @@ from simulador_so.domain.validation import (
 from simulador_so.io.driver import DiskDriver
 from simulador_so.io.service import IOService
 from simulador_so.memory.paging import AccessResult
+from simulador_so.memory.segmentation import SegmentSpec
 from simulador_so.memory.service import MemoryService
 from simulador_so.processes.models import (
     PageReference,
@@ -446,8 +447,13 @@ class ProcessManager:
         refs: Sequence[PageReference] = (),
         syscalls: Sequence[Syscall] = (),
         sync: Sequence[SyncOp] = (),
+        segments: Sequence[SegmentSpec] = (),
     ) -> ProcessInfo:
         """Cria um processo que chega ``arrival`` ms depois de agora.
+
+        Um processo crítico recebe uma tabela de segmentos na região
+        reservada: com ``memory``, um segmento ``dados``; com ``segments``,
+        um por item (código, dados, pilha...).
 
         Valida tudo antes de reservar memória; se a reserva falhar, o processo
         não é criado.
@@ -471,10 +477,19 @@ class ProcessManager:
             raise InvalidArgument(f"chegada acima de {MAX_ARRIVAL} ms")
         refs, syscalls = tuple(refs), tuple(sorted(syscalls, key=lambda s: s.at))
         sync = tuple(sorted(sync, key=lambda op: op.at))
+        segments = tuple(segments)
+        if segments:
+            if kind is not ProcessKind.CRITICAL:
+                raise InvalidArgument(
+                    "só processos críticos usam tabela de segmentos (--kind critical)"
+                )
+            if memory is not None:
+                raise InvalidArgument("use --memory ou --segments, não os dois")
+            memory = sum(spec.size for spec in segments)
         self._validate_profile(kind, burst, memory, refs, syscalls)
         self._validate_sync(burst, syscalls, sync)
         pid = self._free_pid()
-        segment = self._allocate_memory(pid, kind, memory)
+        segment = self._allocate_memory(pid, kind, memory, segments)
         process = Process(
             pid=pid,
             name=name,
@@ -829,8 +844,14 @@ class ProcessManager:
             return
         process = self._processes[process.tgid]
         if process.segment is not None:
-            self._memory.release(process.segment)
-            self._log(now, process.pid, f"segmento {process.segment} liberado")
+            table = self._memory.segmentation.destroy(process.segment)
+            text = (
+                f"segmento {process.segment} liberado"
+                if len(table) == 1
+                else f"tabela de segmentos de {process.segment} liberada "
+                f"({len(table)} segmentos)"
+            )
+            self._log(now, process.pid, text)
         elif process.memory is not None:
             info = self._memory.paging.destroy(process.pid)
             self._log(
@@ -943,17 +964,28 @@ class ProcessManager:
         if self._memory is not None:
             taken = set(self._memory.paging.pids())
             names = {segment.name for segment in self._memory.region.segments}
+            names |= set(self._memory.segmentation.owners())
             while pid in taken or f"P{pid}" in names:
                 pid += 1
         return pid
 
     def _allocate_memory(
-        self, pid: int, kind: ProcessKind, memory: int | None
+        self,
+        pid: int,
+        kind: ProcessKind,
+        memory: int | None,
+        segments: tuple[SegmentSpec, ...] = (),
     ) -> str | None:
         if memory is None or self._memory is None:
             return None
         if kind is ProcessKind.CRITICAL:
-            return self._memory.reserve(f"P{pid}", memory).name
+            owner = f"P{pid}"
+            if segments:
+                self._memory.segmentation.create(owner, segments)
+            else:  # um só segmento, com o nome do processo na região
+                spec = SegmentSpec("dados", memory)
+                self._memory.segmentation.create(owner, [spec], region_names=[owner])
+            return owner
         self._memory.paging.create(pid, memory)
         return None
 

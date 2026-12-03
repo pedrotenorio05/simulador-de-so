@@ -50,6 +50,7 @@ def check_simulator(sim: Simulator) -> None:
 
     # Memória: região reservada, molduras, tabelas e swap.
     sim.memory.region.check()
+    sim.memory.segmentation.check()
     sim.memory.paging.check()
 
     # Processos e mutex.

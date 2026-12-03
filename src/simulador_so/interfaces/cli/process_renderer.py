@@ -30,8 +30,8 @@ def render_created(info: ProcessInfo) -> list[str]:
     lines = [f"processo criado: {render_process(info)}"]
     if info.segment is not None:
         lines.append(
-            f"  memória: segmento {info.segment} de {render_size(info.memory or 0)} "
-            "na região reservada (contíguo, sem paginação)"
+            f"  memória: segmentação, {render_size(info.memory or 0)} na região "
+            f"reservada (sem paginação; tabela em mem_seg_table {info.segment})"
         )
     elif info.memory is not None:
         lines.append(

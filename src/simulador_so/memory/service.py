@@ -9,9 +9,11 @@ assina ``page_out`` e ``page_in`` para gerar as requisições de swap.
 from dataclasses import dataclass
 
 from simulador_so.config import FitStrategy, MemoryConfig
+from simulador_so.domain.errors import InvalidArgument
 from simulador_so.domain.events import EventBus
 from simulador_so.memory.paging import PagingManager
 from simulador_so.memory.reserved import Move, RegionReport, ReservedRegion, Segment
+from simulador_so.memory.segmentation import SegmentTables
 
 EVENT_SOURCE = "memory"
 
@@ -53,6 +55,7 @@ class MemoryService:
             config.reserved_start, config.reserved_size, config.kernel_size, config.fit
         )
         self._paging = PagingManager(config, publish=self._publish)
+        self._segmentation = SegmentTables(self._region, publish=self._publish)
 
     @property
     def config(self) -> MemoryConfig:
@@ -65,6 +68,11 @@ class MemoryService:
     @property
     def paging(self) -> PagingManager:
         return self._paging
+
+    @property
+    def segmentation(self) -> SegmentTables:
+        """Tabelas de segmentos (base e limite) dos processos críticos."""
+        return self._segmentation
 
     def fragmentation(self) -> MemoryFragmentation:
         """Fragmentação interna por processo e global, e externa da reservada."""
@@ -108,6 +116,12 @@ class MemoryService:
         return segment
 
     def release(self, name: str) -> Segment:
+        owner = self._segmentation.owner_of(name)
+        if owner is not None:
+            raise InvalidArgument(
+                f"o segmento {name!r} pertence à tabela de segmentos de {owner}; "
+                "ela é liberada inteira (mem_seg_free ou fim do processo)"
+            )
         segment = self._region.release(name)
         self._publish(
             "segment_released",

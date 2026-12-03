@@ -118,7 +118,7 @@ def test_profile_is_shown_on_creation() -> None:
     assert "  referências por ms de CPU, em ciclo: 0 1 2w 1" in text
     assert "  syscall depois de 2 ms de CPU: leitura (trilha 120)" in text
     assert "  syscall depois de 1 ms de CPU: gravação (bloco 40)" in text
-    assert "  memória: segmento P3 de 2 KiB (2048 B) na região reservada" in text
+    assert "  memória: segmentação, 2 KiB (2048 B) na região reservada" in text
 
 
 def test_integrated_run_blocks_on_io_and_accesses_memory() -> None:

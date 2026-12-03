@@ -17,7 +17,10 @@ from simulador_so.interfaces.cli.fs_commands import (
     positive_int_argument,
     size_argument,
 )
-from simulador_so.interfaces.cli.memory_commands import reference_argument
+from simulador_so.interfaces.cli.memory_commands import (
+    reference_argument,
+    segments_argument,
+)
 from simulador_so.interfaces.cli.process_renderer import (
     render_created,
     render_gantt,
@@ -136,6 +139,12 @@ def _configure_create(parser: argparse.ArgumentParser) -> None:
         help="memória (normal: espaço paginado; critical: região reservada)",
     )
     parser.add_argument(
+        "--segments",
+        type=segments_argument,
+        default=(),
+        help='critical: tabela de segmentos (ex.: "código:1KiB:ro dados:2KiB")',
+    )
+    parser.add_argument(
         "--refs",
         type=refs_argument,
         default=(),
@@ -181,6 +190,7 @@ def _proc_create(context: CommandContext, args: argparse.Namespace) -> CommandRe
         refs=args.refs,
         syscalls=args.syscall,
         sync=[*args.lock, *args.unlock],
+        segments=args.segments,
     )
     return CommandResult.of(*render_created(info))
 

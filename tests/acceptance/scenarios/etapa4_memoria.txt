@@ -55,3 +55,23 @@ io_schedule
 
 # --- estatísticas e fragmentação ------------------------------------------
 mem_stats
+
+# --- segmentação: tabela de segmentos com base e limite (10) -----------------
+# Um processo crítico não é paginado: cada parte lógica dele é um segmento
+# contíguo. Endereço lógico = (segmento, deslocamento); físico = base +
+# deslocamento, se deslocamento < limite.
+mem_release backup
+mem_reserve buffer 1KiB
+mem_seg_create controle código:1KiB:ro dados:2KiB pilha:1KiB
+mem_seg_access controle dados 100
+!mem_seg_access controle dados 2048
+!mem_seg_access controle código 0 --write
+# a compactação muda a base; a tradução acompanha, porque a tabela é lida na hora
+mem_release buffer
+mem_compact
+mem_seg_access controle dados 100
+mem_seg_free controle
+# o mesmo, para um processo crítico criado pelo escalonador (etapa 5)
+proc_create sensor --kind critical --burst 2 --segments "código:512:ro dados:1KiB"
+mem_seg_table P3
+proc_run

@@ -277,6 +277,13 @@ def test_memory_scenario_covers_the_acceptance_items() -> None:
     )
     # Memória → E/S
     assert "swap-out do processo 1, página 0, slot 0" in section(output, "io_schedule")
+    # 10. segmentação: base + deslocamento, limite, proteção e compactação
+    assert "base 0x03000 + 100 = 0x03064 (limite 2048: ok)" in output
+    assert "deslocamento 2048 ≥ limite 2048 do segmento 1 (dados)" in output
+    assert "o segmento 0 (código) de controle é somente leitura" in output
+    assert "controle:dados (#8): 0x03000 → 0x02C00" in output
+    assert "base 0x02C00 + 100 = 0x02C64 (limite 2048: ok)" in output
+    assert "t=2: tabela de segmentos de P3 liberada (2 segmentos)" in output
 
 
 def test_memory_scenario_is_reproducible() -> None:
