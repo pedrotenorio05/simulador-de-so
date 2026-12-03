@@ -20,12 +20,13 @@ cinco etapas da disciplina: (1) sistema de arquivos, (2) entrada/saída, (3) seg
 | Etapa | Conteúdo | Situação |
 |---|---|---|
 | Fundação | estrutura do projeto, domínio comum, CLI, testes | ✅ concluída |
-| 1 — Sistema de arquivos | árvore, caminhos, operações, alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
+| 1 — Sistema de arquivos | árvore, caminhos, operações (inclusive `mv`), alocação indexada e contígua, fragmentação e compactação | ✅ concluída |
 | 2 — Entrada/Saída | requisições de disco, escalonamento FCFS/SSTF/SCAN/C-SCAN, RAID 0/1/5 e SSD com wear leveling | ✅ concluída |
-| 3 — Segurança | usuários, senhas, permissões rwx, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
-| 4 — Memória | região reservada, paginação, page fault, swap, LRU e Segunda Chance | ✅ concluída |
-| 5 — Processos | estados, escalonamento, syscalls, mutex, métricas | ✅ concluída |
+| 3 — Segurança | usuários, senhas, permissões rwx, ACL por usuário e grupo, criptografia AES-GCM, integridade e antivírus | ✅ concluída |
+| 4 — Memória | modelo híbrido: região reservada com segmentação (base e limite) e paginação com page fault, swap, LRU e Segunda Chance | ✅ concluída |
+| 5 — Processos | estados, threads, escalonamento por prioridade com Round-Robin, syscalls, mutex, métricas | ✅ concluída |
 | Integração | fluxos entre etapas, invariantes globais e cenário completo | ✅ concluída |
+| Versão web | o simulador no navegador (Pyodide), publicado pelo GitHub Actions | ✅ concluída |
 
 A [figura da arquitetura](#arquitetura) mostra como as etapas se integram.
 
@@ -1225,7 +1226,7 @@ src/simulador_so/
 ├── security/             # etapa 3
 │   ├── identity.py       # usuários, grupos e o cadastro (IdentityStore)
 │   ├── authentication.py # hash PBKDF2, verificação e bloqueio de contas
-│   ├── permissions.py    # Credentials, regra rwx (decide), modos
+│   ├── permissions.py    # Credentials, regra rwx e ACL (decide), modos
 │   ├── access.py         # AccessControl: credenciais da sessão e modo núcleo
 │   ├── encryption.py     # KeyStore: chaves por arquivo e AES-GCM
 │   ├── integrity.py      # hashes de referência e antivírus
@@ -1234,9 +1235,10 @@ src/simulador_so/
 ├── memory/               # etapa 4
 │   ├── reserved.py       # região reservada: first-fit/best-fit, liberação, compactação
 │   ├── paging.py         # tabelas de páginas, tradução, page fault, swap, LRU e Segunda Chance
+│   ├── segmentation.py   # tabelas de segmentos: base, limite e proteção
 │   └── service.py        # MemoryService: as duas regiões e eventos memory/...
 ├── processes/            # etapa 5
-│   ├── models.py         # estados, transições permitidas, intervalos, syscalls e mutex
+│   ├── models.py         # tarefas (threads, TID/TGID), estados, transições, syscalls e mutex
 │   ├── service.py        # ProcessManager: ticks, filas por prioridade, Round-Robin, métricas
 │   ├── sync.py           # MutexTable: dono, fila FIFO e passagem de posse
 │   └── workload.py       # carga aleatória reproduzível pela semente
@@ -1249,24 +1251,30 @@ src/simulador_so/
 │   ├── raid.py           # RaidArray: RAID 0/1/5, paridade XOR, falha e reconstrução
 │   ├── ssd.py            # SSD: páginas, apagamento, coleta de lixo e wear leveling
 │   └── storage.py        # StorageLab: o arranjo RAID e o SSD da sessão
-└── interfaces/cli/       # só tradução de texto e apresentação
-    ├── commands.py       # tipos e registro de comandos
-    ├── catalog.py        # reúne os comandos de todas as etapas
-    ├── general_commands.py
-    ├── fs_commands.py
-    ├── fs_renderer.py
-    ├── io_commands.py
-    ├── io_renderer.py
-    ├── storage_commands.py
-    ├── storage_renderer.py
-    ├── security_commands.py
-    ├── memory_commands.py
-    ├── memory_renderer.py
-    ├── process_commands.py
-    ├── process_renderer.py
-    ├── parser.py         # argumentos do programa e linhas da sessão
-    ├── renderer.py       # formatação da saída
-    └── shell.py          # modos interativo e script; main()
+└── interfaces/
+    ├── web.py            # WebSession: o shell, uma linha por vez, para o Pyodide
+    └── cli/              # só tradução de texto e apresentação
+        ├── commands.py       # tipos e registro de comandos
+        ├── catalog.py        # reúne os comandos de todas as etapas
+        ├── general_commands.py
+        ├── fs_commands.py
+        ├── fs_renderer.py
+        ├── io_commands.py
+        ├── io_renderer.py
+        ├── storage_commands.py
+        ├── storage_renderer.py
+        ├── security_commands.py
+        ├── memory_commands.py
+        ├── memory_renderer.py
+        ├── process_commands.py
+        ├── process_renderer.py
+        ├── parser.py         # argumentos do programa e linhas da sessão
+        ├── renderer.py       # formatação da saída
+        └── shell.py          # modos interativo e script; main()
+
+web/
+├── index.html            # terminal no navegador (Pyodide)
+└── build.py              # monta o site publicado no GitHub Pages
 ```
 
 
@@ -1295,14 +1303,14 @@ python -m simulador_so --help # verificação rápida da CLI
 
 | Pasta | O que cobre |
 |---|---|
-| `tests/unit` | regras isoladas: caminhos, alocadores, escalonadores de disco, XOR do RAID, permissões, PBKDF2, AES-GCM, região reservada, LRU, Round-Robin, mutex |
+| `tests/unit` | regras isoladas: caminhos, alocadores, `mv`, escalonadores de disco, XOR do RAID, permissões, ACL, PBKDF2, AES-GCM, região reservada, segmentação, LRU, Round-Robin, threads, mutex, sessão web |
 | `tests/acceptance` | o programa pela CLI, os cenários de cada etapa e os fluxos entre etapas (`test_end_to_end.py`) |
 | `tests/invariants.py` | verificador global dos invariantes de §11.2, usado pelos testes ponta a ponta |
 
 ### Relatório
 
-Na entrega final, a suíte tem **1000 testes** (869 unitários e 131 de
-aceitação), todos passando. `ruff check`, `ruff format --check` e
+Na entrega final, a suíte tem **1192 testes** (1060 unitários e 132 de
+aceitação), todos passando, também no GitHub Actions a cada push. `ruff check`, `ruff format --check` e
 `mypy --strict src` passam sem avisos, e o código compila no Python 3.11.
 
 Além dos casos fixos, há três tipos de verificação que procuram defeitos que
