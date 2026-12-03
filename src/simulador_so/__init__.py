@@ -1,4 +1,4 @@
-"""Simulador didático de conceitos de Sistemas Operacionais.
+"""Simulador de Sistema Operacional.
 
 Este pacote é um simulador em espaço de usuário: disco, RAM, CPU, processos
 e dispositivos são abstrações implementadas em Python. Ele não é um kernel

@@ -10,8 +10,8 @@ from simulador_so.domain.errors import SimulatorError
 from simulador_so.interfaces.cli.commands import Command, CommandRegistry
 
 DISCLAIMER = (
-    "Simulador didático em espaço de usuário: disco, RAM, CPU e processos são "
-    "abstrações em Python. Não é um kernel real."
+    "Simulador em espaço de usuário: disco, RAM, CPU e processos são "
+    "estruturas de dados em Python. Não é um kernel."
 )
 
 

@@ -1,4 +1,4 @@
-"""SSD simplificado: páginas, blocos de apagamento, desgaste e wear leveling.
+"""SSD: páginas, blocos de apagamento, desgaste e wear leveling.
 
 Um SSD não tem cabeça nem trilhas. A memória flash NAND é organizada em
 **blocos de apagamento**, cada um com várias **páginas**:
@@ -35,7 +35,7 @@ são regravadas nele, liberando o espaço das inválidas.
 Amplificação de escrita = páginas gravadas na flash ÷ páginas pedidas pelo
 sistema.
 
-Este modelo é didático: não reproduz firmware real, FTL completo, coleta em
+O modelo não reproduz firmware real, FTL completo, coleta em
 segundo plano, TRIM, cache, ECC nem retirada de blocos gastos. O limite de
 ciclos (``endurance``) só é usado para relatar quanto da vida útil foi
 consumida.

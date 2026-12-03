@@ -297,7 +297,7 @@ def register(registry: CommandRegistry) -> None:
         Command(
             "ssd_create",
             group,
-            "cria um SSD simplificado (substitui o anterior)",
+            "cria um SSD (substitui o anterior)",
             _ssd_create,
             _configure_ssd_create,
         ),

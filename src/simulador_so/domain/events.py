@@ -5,8 +5,8 @@ consome. Isso permite, por exemplo, que a E/S observe gravações do sistema
 de arquivos sem que o FS dependa de um escalonador específico, e que
 relatórios e testes inspecionem o histórico.
 
-O histórico é mantido inteiro em memória: adequado a um simulador didático,
-não a execuções longas.
+O histórico é mantido inteiro em memória, sem limite: cresce enquanto a
+sessão durar.
 """
 
 from collections.abc import Callable, Mapping

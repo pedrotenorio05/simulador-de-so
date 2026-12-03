@@ -33,7 +33,7 @@ def test_module_entry_point_prints_help() -> None:
     )
     assert completed.returncode == 0
     assert "uso: simulador_so" in completed.stdout
-    assert "Não é um kernel real" in completed.stdout
+    assert "Não é um kernel." in completed.stdout
     assert "Geral:" in completed.stdout
     assert "sim_status" in completed.stdout
 
@@ -120,7 +120,7 @@ def test_interactive_session_reports_errors_and_keeps_going(
     code = shell.run_interactive(read_line=lambda prompt: next(lines))
     text = output.getvalue()
     assert code == EXIT_OK
-    assert "Não é um kernel real" in text
+    assert "Não é um kernel." in text
     assert "erro: comando desconhecido" in text
     assert "semente (seed): 42" in text
     assert text.rstrip().endswith("Encerrando a sessão.")

@@ -5,7 +5,7 @@ Professor: Douglas Veras e Silva**
 
 # Simulador de Sistema Operacional
 
-Simulador, em Python, de conceitos de Sistemas Operacionais, organizado nas
+Simulador de Sistema Operacional em Python, organizado nas
 cinco etapas da disciplina: (1) sistema de arquivos, (2) entrada/saída, (3) segurança,
 (4) gerenciamento de memória e (5) processos/concorrência.
 
@@ -173,7 +173,7 @@ root@simso:/> tree
 | `raid_write <bloco> <texto>` / `raid_read <bloco>` | grava/lê um bloco lógico e mostra as operações físicas em cada membro |
 | `raid_fail <disco>` / `raid_rebuild <disco>` | simula a falha de um membro / substitui e reconstrói o membro |
 | `raid_status [-d]` | estado do arranjo, discos e mapa de faixas; `-d` mostra o conteúdo das unidades |
-| `ssd_create [--blocks N] [--pages P] [--policy none\|leveling] ...` | cria um SSD simplificado |
+| `ssd_create [--blocks N] [--pages P] [--policy none\|leveling] ...` | cria um SSD (páginas, blocos de apagamento e desgaste) |
 | `ssd_write <página...> [--data T] [--repeat N]` / `ssd_read <página>` | grava/lê páginas lógicas |
 | `ssd_workload [--hot K] [--rewrites N]` | carga de teste: dados frios gravados uma vez e K páginas quentes regravadas |
 | `ssd_status` | desgaste por bloco, coletas de lixo e amplificação de escrita |
@@ -564,7 +564,7 @@ não pode ser reconstruído. Se outro membro falhar no meio da reconstrução, e
 
 ### SSD
 
-`ssd_create` monta um SSD simplificado, sem cabeça nem trilhas. A flash é
+`ssd_create` monta um SSD, sem cabeça nem trilhas. A flash é
 dividida em **blocos de apagamento** com várias **páginas**:
 
 - só se grava página **livre**, em ordem dentro do bloco; uma nova versão vai
@@ -616,9 +616,9 @@ inválida, script inexistente).
 
 ## Segurança (etapa 3)
 
-> **Aviso:** a segurança deste simulador é **didática**. Ela demonstra
-> conceitos dentro de um processo Python comum e não protege dados reais:
-> quem executa o programa pode inspecionar a memória e o código.
+> **Aviso:** a segurança roda dentro de um processo Python comum e não
+> protege dados reais: quem executa o programa pode inspecionar a memória e
+> o código.
 
 ### Usuários, grupos e sessão
 
@@ -1424,8 +1424,8 @@ As simplificações e o que não foi implementado, por etapa:
 - O estado não é persistido entre sessões. Persistência opcional em JSON,
   com versão de esquema, pode ser acrescentada no futuro; `pickle` não será
   usado para arquivos fornecidos por usuários.
-- O histórico de eventos é mantido inteiro em memória: adequado a sessões
-  didáticas, não a execuções longas.
+- O histórico de eventos é mantido inteiro em memória, sem limite: cresce
+  enquanto a sessão durar.
 - As mensagens internas do `argparse` foram traduzidas apenas nos casos
   mais comuns; mensagens raras podem aparecer em inglês.
 - Entrada/Saída:
@@ -1463,8 +1463,8 @@ As simplificações e o que não foi implementado, por etapa:
   - `mkdir -p` não aceita `..` depois de um componente que ainda não existe
     (ex.: `mkdir -p /novo/../x`).
 - Segurança:
-  - é didática: protege o estado simulado dentro do processo, não dados
-    reais (ver o aviso em "Segurança");
+  - protege só o estado simulado dentro do processo, não dados reais (ver o
+    aviso em "Segurança");
   - não há bits especiais (setuid, setgid, sticky), `umask` nem modo
     simbólico no `chmod` (`u+x`): só octal;
   - a ACL não tem entradas *default* (herança para o que for criado dentro

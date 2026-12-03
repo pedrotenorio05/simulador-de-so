@@ -19,7 +19,7 @@ Detalhes:
 - apagar um arquivo descarta a chave (*crypto-shredding*): os bytes que
   sobrarem num bloco reaproveitado não podem mais ser decifrados.
 
-Limitação didática: o cofre vive na memória do mesmo processo Python. Num
+Limitação: o cofre vive na memória do mesmo processo Python. Num
 sistema real ele ficaria num módulo de hardware (TPM, Secure Enclave) ou
 seria derivado da senha do usuário.
 """

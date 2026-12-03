@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "simulador-so"
 version = "0.1.0"
-description = "Simulador didático de conceitos de Sistemas Operacionais (em espaço de usuário, não é um kernel real)."
+description = "Simulador de Sistema Operacional em Python: sistema de arquivos, E/S, segurança, memória e processos (espaço de usuário, não é um kernel)."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Pedro Henrique Tenório Costa" }]
