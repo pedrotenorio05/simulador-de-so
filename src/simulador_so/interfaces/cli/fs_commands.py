@@ -170,6 +170,25 @@ def _delete(context: CommandContext, args: argparse.Namespace) -> CommandResult:
     )
 
 
+def _configure_mv(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("origem", help="arquivo ou diretório a mover ou renomear")
+    parser.add_argument(
+        "destino", help="novo caminho, ou diretório existente para onde mover"
+    )
+
+
+def _mv(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    simulator = context.simulator
+    result = simulator.filesystem.move(
+        args.origem, args.destino, cwd=simulator.session.cwd
+    )
+    kind = "diretório" if result.directory else "arquivo"
+    return CommandResult.of(
+        f"{kind} movido: {result.source} → {result.destination} "
+        f"(mesmo inode {result.inode}; nenhum bloco de dados foi copiado)"
+    )
+
+
 # --- navegação e relatórios ---------------------------------------------------
 
 
@@ -328,6 +347,13 @@ def register(registry: CommandRegistry) -> None:
             "remove um arquivo e libera seus blocos",
             _delete,
             lambda p: _path_argument(p, "arquivo a remover"),
+        ),
+        Command(
+            "mv",
+            group,
+            "renomeia ou move um arquivo ou diretório",
+            _mv,
+            _configure_mv,
         ),
         Command(
             "tree",

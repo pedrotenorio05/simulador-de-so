@@ -99,6 +99,7 @@ Dentro da sessão, `help` lista os comandos agrupados por etapa e
 | `read_file <caminho>` | lê o arquivo a partir dos blocos: tamanho, blocos, fragmentação e conteúdo |
 | `stat <caminho>` | metadados (inclusive permissões, dono e grupo) e blocos, sem ler o conteúdo |
 | `delete <caminho>` | remove um arquivo e libera seus blocos (diretórios exigem `rmdir`) |
+| `mv <origem> <destino>` | renomeia ou move um arquivo ou diretório; se o destino for um diretório existente, move para dentro dele. Só a entrada muda: inode, blocos e conteúdo continuam os mesmos |
 | `tree [-l] [caminho]` | exibe a árvore em ordem alfabética, com tamanhos; `-l` mostra modo, dono e grupo |
 | `cd [caminho]` / `pwd` | muda / mostra o diretório de trabalho (o prompt também o exibe) |
 | `fs_status [-d]` | ocupação do disco, fragmentação interna e externa e compactação; `-d` acrescenta o mapa de blocos, os proprietários e a alocação de cada arquivo |
@@ -270,7 +271,7 @@ causas:
 | `NotDirectory` | a operação precisa de um diretório e encontrou um arquivo |
 | `IsDirectory` | a operação precisa de um arquivo e encontrou um diretório |
 | `DirectoryNotEmpty` | `rmdir` em diretório com entradas |
-| `DirectoryBusy` | `rmdir` da raiz, do diretório de trabalho ou de um ancestral dele |
+| `DirectoryBusy` | `rmdir` da raiz, do diretório de trabalho ou de um ancestral dele; `mv` da raiz |
 | `InvalidPath` | caminho ou nome sintaticamente inválido |
 | `NoSpace` | não há blocos livres suficientes (a mensagem mostra a conta) |
 | `FragmentedSpace` | tipo de `NoSpace`: há blocos livres no total, mas nenhum trecho contíguo do tamanho pedido (só na alocação contígua) |
@@ -401,6 +402,9 @@ em um de dois modos, exibidos por `read_file` e `stat`:
 - O disco recusa dupla alocação e dupla liberação de blocos.
 - Excluir um arquivo libera todos os seus blocos, inclusive o de índice, e
   apaga o conteúdo deles.
+- `mv` não copia dados: tira a entrada do diretório de origem e a põe no de
+  destino. O inode, os blocos, a chave de cifra e a referência de
+  integridade (que são indexados pelo inode) continuam válidos.
 - Cada criação, gravação, leitura e remoção publica um evento `fs/...` com o
   relógio lógico e os blocos envolvidos; `sim_status` mostra a contagem.
 - Cada nó recebe um número de inode único, nunca reaproveitado.
@@ -633,6 +637,7 @@ membros de `admin`) têm acesso total.
 | listar um diretório (`tree`) | `r` no diretório |
 | atravessar um diretório (qualquer caminho que passe por ele, `cd`) | `x` em **cada** diretório do caminho |
 | criar ou remover entradas (`create`, `mkdir`, `delete`, `rmdir`) | `w` e `x` no diretório pai |
+| renomear ou mover (`mv`) | `w` e `x` no diretório de origem **e** no de destino |
 | `chmod`, `encrypt_file`, `decrypt_file` | ser o dono ou administrador |
 | `disk_inspect`, `disk_search`, `disk_corrupt`, `disk_tamper`, `antivirus_scan` | administrador |
 | `chown` mudando o dono, `fs_format`, `fs_compact`, `fs_status` | administrador |

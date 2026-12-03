@@ -34,6 +34,15 @@ pwd
 write_file /sistema/logs/app.log "sistema inicializado"
 read_file /sistema/logs/app.log
 
+# Renomear e mover (mv): só a entrada muda; inode e blocos continuam os mesmos
+mkdir /sistema/backup
+mv /sistema/logs/app.log /sistema/logs/sistema.log
+mv /sistema/logs/sistema.log /sistema/backup
+stat /sistema/backup/sistema.log
+! mv /sistema /sistema/backup/dentro
+mv /sistema/backup/sistema.log /sistema/logs/app.log
+rmdir /sistema/backup
+
 # Remoção: arquivos com delete, diretórios vazios com rmdir
 ! delete /sistema/logs
 ! rmdir /sistema

@@ -33,6 +33,7 @@ from simulador_so.domain.errors import (
     InvalidPath,
     IsDirectory,
     NotDirectory,
+    NotFound,
     PermissionDenied,
 )
 from simulador_so.domain.events import EventBus
@@ -123,6 +124,16 @@ class MkdirResult:
 
     target: DirectoryInfo
     created: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MoveResult:
+    """Caminho antes e depois de um ``mv``; o inode e os blocos não mudam."""
+
+    source: str
+    destination: str
+    inode: int
+    directory: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,6 +501,69 @@ class FileSystemService:
         self._detach(file)
         self._publish_file_event("file_deleted", info)
         return info
+
+    # --- renomear e mover ------------------------------------------------------
+
+    def move(
+        self, source: str, destination: str, *, cwd: Directory | None = None
+    ) -> MoveResult:
+        """Renomeia ou move um arquivo ou diretório (``mv``).
+
+        Se ``destination`` for um diretório existente, a entrada vai para
+        dentro dele com o mesmo nome; senão, ``destination`` é o novo caminho.
+        Só a entrada de diretório muda: o inode, os blocos, o conteúdo, a
+        chave de cifra e o dono continuam os mesmos.
+
+        Exige ``w`` e ``x`` no diretório de origem e no de destino. Não
+        sobrescreve uma entrada existente, não move a raiz e não move um
+        diretório para dentro dele mesmo.
+        """
+        credentials = self._current()
+        traverse = self._traverse(credentials)
+        node = self._resolver.resolve(source, cwd, traverse)
+        if node.parent is None:
+            raise DirectoryBusy("o diretório raiz não pode ser movido")
+        try:
+            existing: FileSystemNode | None = self._resolver.resolve(
+                destination, cwd, traverse
+            )
+        except NotFound:
+            existing = None
+        if existing is node:
+            raise InvalidArgument(f"origem e destino são o mesmo: {node.path}")
+        if isinstance(existing, Directory):
+            target, name = existing, node.name
+            clash = target.child(name)
+            if clash is node:
+                raise InvalidArgument(f"origem e destino são o mesmo: {node.path}")
+            if clash is not None:
+                raise AlreadyExists(f"já existe: {clash.path} (mv não sobrescreve)")
+        elif existing is not None:
+            raise AlreadyExists(f"já existe: {existing.path} (mv não sobrescreve)")
+        else:
+            lookup = self._resolver.resolve_parent(destination, cwd, traverse)
+            if isinstance(node, File):
+                self._ensure_valid_file_lookup(lookup)
+            target, name = lookup.directory, lookup.name
+        if isinstance(node, Directory) and (
+            target is node or node.is_ancestor_of(target)
+        ):
+            raise InvalidArgument(
+                f"não é possível mover {node.path} para dentro dele mesmo"
+            )
+        self._require_entry_change(node.parent, credentials)
+        self._require_entry_change(target, credentials)
+        previous = node.path
+        self._detach(node)
+        node.name, node.parent = name, target
+        self._attach(node)
+        result = MoveResult(
+            previous, node.path, node.inode, isinstance(node, Directory)
+        )
+        self._publish(
+            "node_moved", path=result.destination, previous=previous, inode=node.inode
+        )
+        return result
 
     # --- criptografia ---------------------------------------------------------
 

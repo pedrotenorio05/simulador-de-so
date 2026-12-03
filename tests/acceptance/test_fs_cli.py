@@ -37,6 +37,12 @@ def test_scenario_runs_and_produces_expected_tree() -> None:
     assert "é um diretório: /sistema/logs (use rmdir)" in output
     assert "diretório não vazio: /sistema" in output
     assert "o diretório raiz não pode ser removido" in output
+    # mv: renomeia e move sem copiar blocos
+    assert (
+        "arquivo movido: /sistema/logs/app.log → /sistema/logs/sistema.log "
+        "(mesmo inode 4; nenhum bloco de dados foi copiado)"
+    ) in output
+    assert "não é possível mover /sistema para dentro dele mesmo" in output
     # conteúdo real e mkdir -p
     assert "sistema inicializado" in output
     assert "diretório já existe: /home/pedro" in output
