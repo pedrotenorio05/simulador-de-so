@@ -216,13 +216,14 @@ aceitação da etapa).
 | `proc_trace` | todos os eventos desde o início |
 | `proc_metrics` | TAT, espera, resposta, CPU, utilização e trocas de contexto |
 | `  … [--lock MS:NOME] [--unlock MS:NOME]…` | adquire ou libera um mutex depois de MS ms de CPU |
+| `proc_thread <pid> <nome> --burst N [--refs "..."] [--syscall ...] [--lock MS:NOME] [--unlock MS:NOME]` | cria uma thread no processo `pid` (como `pthread_create`): herda prioridade, tipo e memória |
 | `proc_mutex` | mutexes: dono, fila de espera, aquisições e disputas |
 | `proc_random <N> [--seed S]` | cria N processos aleatórios (com memória, páginas e E/S), reproduzíveis pela semente |
 | `proc_sched [--quantum N] [--preemption sim\|não]` | mostra ou ajusta o escalonador |
 
 Exemplo completo: [`etapa5_processos.txt`](tests/acceptance/scenarios/etapa5_processos.txt)
-(prioridade, Round-Robin, preempção, syscalls, memória, mutex, carga
-aleatória e um deadlock; cobre os itens de aceitação da etapa).
+(prioridade, Round-Robin, preempção, syscalls, memória, threads, mutex,
+carga aleatória e um deadlock; cobre os itens de aceitação da etapa).
 
 ```text
 root@simso:/> io_submit read 98 183 37 122 14
@@ -966,11 +967,39 @@ a simulação para com `simulação travada`.
   `mem_create`.
 - `proc_metrics` mostra acessos e page faults por processo.
 
+### Threads
+
+O modelo é o do Linux: o escalonador opera sobre **tarefas**, e um processo
+é um grupo de tarefas que dividem a memória.
+
+- Todo processo nasce com uma thread, a **principal**, cujo identificador é o
+  próprio PID. `proc_thread 1 worker --burst 4` cria mais uma no processo 1.
+- Cada thread recebe um **TID** da mesma numeração dos PIDs (o próximo
+  processo pula os TIDs usados) e guarda o **TGID**, o PID do processo.
+- Cada thread tem estado, burst, perfil de páginas, syscalls e mutexes
+  próprios: é ela que é escalonada, bloqueia e conclui. Uma thread bloqueada
+  em E/S não para as outras do mesmo processo.
+- A thread **herda** prioridade, tipo e memória do processo. As páginas que
+  ela acessa são as do espaço de endereçamento do processo (chave TGID): uma
+  página carregada pela principal é acerto para a worker.
+- A memória só é liberada quando a **última** thread conclui.
+- Uma troca de contexto entre threads do mesmo processo é anotada e contada
+  à parte, porque é mais barata: não troca o espaço de endereçamento.
+- Nas saídas, a principal aparece como `P1`, e as demais como `T5 de P1`.
+
+```text
+t=48: P9 (servidor) libera o mutex fila; a posse passa a T10 de P9, o primeiro da fila
+t=49: despacho de T10 de P9 (worker) (prioridade 3) (troca de contexto entre threads do mesmo processo)
+```
+
+`proc_metrics` mostra as métricas de cada thread e, para processos com mais de
+uma, uma tabela "por processo" que soma CPU e espera das threads; o
+turnaround do processo vai da chegada até a conclusão da última thread.
+
 ### Mutex
 
-O escalonador opera sobre **processos**, e cada processo tem uma única
-thread, que é quem adquire e libera o mutex. Disputar um mutex ocupado
-bloqueia, portanto, o processo inteiro (como o guia permite em §8.5).
+Quem adquire e libera o mutex é a **thread**. Disputar um mutex ocupado
+bloqueia só a thread que pediu; as outras do mesmo processo continuam.
 
 - `--lock 1:conta` num mutex livre: o processo passa a ser o **dono** e
   continua executando.
@@ -992,7 +1021,7 @@ simulador não o evita; ele o detecta, para e explica:
 
 ```text
 erro: nenhum processo pode progredir em 75 ms (deadlock?): bloqueados sem nada
-que os libere: P13 espera o mutex y, com P14, P14 espera o mutex x, com P13
+que os libere: P16 espera o mutex y, com P17, P17 espera o mutex x, com P16
 ```
 
 ### Carga aleatória
@@ -1016,7 +1045,7 @@ usa mutexes, para não criar deadlocks por acaso.
 
 - A **janela observada** vai da primeira chegada à última conclusão (ou até
   agora, se ainda há processos ativos).
-- **Troca de contexto** é cada despacho de um processo **diferente** do último
+- **Troca de contexto** é cada despacho de uma thread **diferente** da última
   que executou. O primeiro despacho não conta, e a CPU ociosa não é uma
   entidade: "P1 → ociosa → P1" não é troca, "P1 → ociosa → P2" é.
 - As médias usam só os processos concluídos.
@@ -1343,7 +1372,8 @@ As simplificações e o que não foi implementado, por etapa:
     vão para a fila do disco, mas o processo continua executando;
   - processos críticos não acessam páginas (a região reservada não é
     paginada);
-  - cada processo tem uma única thread; não há semáforos nem variáveis de
-    condição, e o mutex não é recursivo;
+  - as threads são de núcleo e não há criação dinâmica a partir de outra
+    thread em execução; não há semáforos nem variáveis de condição, e o mutex
+    não é recursivo;
   - deadlocks são detectados quando a simulação trava, mas não são evitados
     nem desfeitos.

@@ -1,8 +1,8 @@
 """Mutex com dono e fila de espera FIFO (§8.5).
 
-Modelo de execução: o escalonador opera sobre **processos**, e cada processo
-tem uma única thread, que é quem adquire e libera o mutex. Disputar um mutex
-ocupado bloqueia, portanto, o processo inteiro.
+Modelo de execução: o escalonador opera sobre **threads** (tarefas), e é a
+thread quem adquire e libera o mutex. Disputar um mutex ocupado bloqueia só
+a thread que pediu; as outras do mesmo processo continuam.
 
 Regras:
 

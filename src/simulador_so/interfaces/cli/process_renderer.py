@@ -78,10 +78,33 @@ def render_table(processes: tuple[ProcessInfo, ...], now: int) -> list[str]:
         state = p.state.value
         if p.block_reason:
             state += f" ({p.block_reason})"
+        owner = "" if p.is_main_thread else f"  (thread T{p.pid} de P{p.tgid})"
         lines.append(
             f"  {p.pid:>3}  {p.name[:12]:<12}  {p.kind.value:<8}  {p.priority:>3}  "
-            f"{state:<10}  {p.arrival:>7}  {p.cpu_used}/{p.burst}"
+            f"{state:<10}  {p.arrival:>7}  {p.cpu_used}/{p.burst}{owner}"
         )
+    return lines
+
+
+def render_thread_created(info: ProcessInfo) -> list[str]:
+    lines = [
+        f"thread criada: T{info.pid} ({info.name}) no processo P{info.tgid}, "
+        f"burst {info.burst} ms, prioridade {info.priority} (herdada)",
+        "  divide a memória do processo; o TID vem da mesma numeração dos PIDs",
+    ]
+    if info.refs:
+        lines.append(
+            "  referências por ms de CPU, em ciclo: "
+            + " ".join(str(ref) for ref in info.refs)
+        )
+    for syscall in info.syscalls:
+        lines.append(
+            f"  syscall depois de {syscall.at} ms de CPU: {syscall.operation.value} "
+            f"({syscall.target()})"
+        )
+    for op in info.sync:
+        action = "lock" if op.acquire else "unlock"
+        lines.append(f"  {op.mutex}: {action} depois de {op.at} ms de CPU")
     return lines
 
 
@@ -117,7 +140,8 @@ def render_gantt(
         row = []
         for t in span:
             row.append(_symbol_at(p, t))
-        lines.append(f"{'P' + str(p.pid):>6} {''.join(row)}")
+        label = f"P{p.pid}" if p.is_main_thread else f"T{p.pid}"
+        lines.append(f"{label:>6} {''.join(row)}")
     executing = dict(cpu)
     lines.append(
         f"{'CPU':>6} "
@@ -126,6 +150,11 @@ def render_gantt(
         )
     )
     lines.append("legenda: # executando, . pronto, b bloqueado; CPU: PID ou - ociosa")
+    threads = [p for p in processes if not p.is_main_thread]
+    if threads:
+        lines.append(
+            "threads: " + ", ".join(f"T{p.pid} é de P{p.tgid}" for p in threads)
+        )
     return lines
 
 
@@ -179,11 +208,28 @@ def render_metrics(metrics: SystemMetrics) -> list[str]:
             f"({metrics.window_start} a {metrics.window_end} ms) → utilização "
             f"{percent(metrics.busy, metrics.window)}"
         )
+    among_threads = (
+        f" ({metrics.thread_switches} entre threads do mesmo processo)"
+        if metrics.thread_switches
+        else ""
+    )
     lines.append(
         f"despachos: {metrics.dispatches}; trocas de contexto: "
-        f"{metrics.context_switches}; preempções: {metrics.preemptions}; quantum "
-        f"esgotado: {metrics.quantum_expirations}"
+        f"{metrics.context_switches}{among_threads}; preempções: "
+        f"{metrics.preemptions}; quantum esgotado: {metrics.quantum_expirations}"
     )
+    multi = [g for g in metrics.groups if g.threads > 1]
+    if multi:
+        lines.append("por processo (somando as threads):")
+        lines.append(
+            "  PID  nome          threads  chegada  conclusão  TAT  espera  CPU"
+        )
+        for g in multi:
+            lines.append(
+                f"  {g.pid:>3}  {g.name[:12]:<12}  {g.threads:>7}  {g.arrival:>7}  "
+                f"{_opt(g.finished_at):>9}  {_opt(g.turnaround):>3}  {g.waiting:>6}  "
+                f"{g.cpu_time:>3}"
+            )
     lines.append(
         "TAT = conclusão − chegada; espera = tempo em PRONTO; resposta = primeiro "
         "despacho − chegada"

@@ -25,6 +25,7 @@ from simulador_so.interfaces.cli.process_renderer import (
     render_mutexes,
     render_queues,
     render_table,
+    render_thread_created,
     render_trace,
 )
 from simulador_so.io.models import Operation
@@ -182,6 +183,38 @@ def _proc_create(context: CommandContext, args: argparse.Namespace) -> CommandRe
         sync=[*args.lock, *args.unlock],
     )
     return CommandResult.of(*render_created(info))
+
+
+def _configure_thread(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("pid", type=positive_int_argument, help="PID do processo")
+    parser.add_argument("nome")
+    parser.add_argument(
+        "--burst",
+        type=positive_int_argument,
+        required=True,
+        help="CPU da thread, em ms",
+    )
+    parser.add_argument(
+        "--refs",
+        type=refs_argument,
+        default=(),
+        help='páginas do processo acessadas a cada ms de CPU (ex.: "0 1w")',
+    )
+    parser.add_argument("--syscall", type=syscall_argument, action="append", default=[])
+    parser.add_argument("--lock", type=lock_argument, action="append", default=[])
+    parser.add_argument("--unlock", type=unlock_argument, action="append", default=[])
+
+
+def _proc_thread(context: CommandContext, args: argparse.Namespace) -> CommandResult:
+    info = context.simulator.processes.create_thread(
+        args.pid,
+        args.nome,
+        args.burst,
+        refs=args.refs,
+        syscalls=args.syscall,
+        sync=[*args.lock, *args.unlock],
+    )
+    return CommandResult.of(*render_thread_created(info))
 
 
 def _proc_mutex(context: CommandContext, args: argparse.Namespace) -> CommandResult:
@@ -342,6 +375,13 @@ def register(registry: CommandRegistry) -> None:
             group,
             "TAT, espera, resposta, CPU, utilização e trocas de contexto",
             _proc_metrics,
+        ),
+        Command(
+            "proc_thread",
+            group,
+            "cria uma thread num processo (divide a memória dele)",
+            _proc_thread,
+            _configure_thread,
         ),
         Command(
             "proc_mutex",

@@ -15,11 +15,21 @@ mesma ordem, o que torna a linha do tempo reproduzível:
 5. em ``t+1``: o processo termina se o burst acabou; senão, se usou o quantum
    inteiro, volta ao fim da fila da sua prioridade (Round-Robin).
 
+Threads: o escalonador opera sobre **threads**, no modelo do Linux. Cada
+thread tem o seu identificador (TID); o PID de um processo é o TID da sua
+thread principal. ``create`` cria um processo com a thread principal;
+``create_thread`` acrescenta threads a ele. As threads de um processo
+dividem a memória (o espaço de endereçamento paginado ou o segmento), que só
+é liberada quando a última delas termina, e disputam mutexes entre si como
+quaisquer outras.
+
 Convenções:
 
 - **troca de contexto**: cada despacho de um processo diferente do último que
   executou. O primeiro despacho não conta, e a CPU ociosa não é uma entidade:
-  "P1 → ociosa → P1" não é troca; "P1 → ociosa → P2" é uma troca;
+  "P1 → ociosa → P1" não é troca; "P1 → ociosa → P2" é uma troca. As trocas
+  entre threads do **mesmo** processo são contadas também à parte: num SO
+  real elas são mais baratas, porque não trocam o espaço de endereçamento;
 - **janela observada** (para a utilização): da primeira chegada até a última
   conclusão (ou até agora, se ainda há processos ativos);
 - empates (mesma chegada, mesma prioridade) são resolvidos pelo PID.
@@ -120,10 +130,17 @@ class ProcessInfo:
     syscalls: tuple[Syscall, ...] = ()
     segment: str | None = None
     sync: tuple[SyncOp, ...] = ()
+    tgid: int = 0
+    threads: tuple[int, ...] = ()
+    """Na thread principal: os TIDs de todas as threads do processo."""
 
     @property
     def remaining(self) -> int:
         return self.burst - self.cpu_used
+
+    @property
+    def is_main_thread(self) -> bool:
+        return self.pid == self.tgid
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +156,22 @@ class ProcessMetrics:
     blocked: int
     accesses: int = 0
     faults: int = 0
+    tgid: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class GroupMetrics:
+    """Métricas de um processo inteiro, somando as suas threads."""
+
+    pid: int
+    name: str
+    threads: int
+    arrival: int
+    finished_at: int | None
+    turnaround: int | None
+    waiting: int
+    response: int | None
+    cpu_time: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +184,9 @@ class SystemMetrics:
     dispatches: int
     preemptions: int
     quantum_expirations: int
+    thread_switches: int = 0
+    """Trocas de contexto entre threads do mesmo processo (subconjunto)."""
+    groups: tuple[GroupMetrics, ...] = ()
 
     @property
     def window(self) -> int:
@@ -212,6 +248,7 @@ class ProcessManager:
         self._dispatches = 0
         self._preemptions = 0
         self._quantum_expirations = 0
+        self._thread_switches = 0
 
     # --- consultas ----------------------------------------------------------------
 
@@ -258,23 +295,7 @@ class ProcessManager:
 
     def metrics(self) -> SystemMetrics:
         now = self.now
-        per_process = []
-        for p in self._processes.values():
-            per_process.append(
-                ProcessMetrics(
-                    p.pid,
-                    p.name,
-                    p.arrival,
-                    p.finished_at,
-                    None if p.finished_at is None else p.finished_at - p.arrival,
-                    p.time_in(ProcessState.READY, now),
-                    None if p.first_run is None else p.first_run - p.arrival,
-                    p.time_in(ProcessState.RUNNING, now),
-                    p.time_in(ProcessState.BLOCKED, now),
-                    p.accesses,
-                    p.faults,
-                )
-            )
+        per_process = [self._metrics_of(p) for p in self._processes.values()]
         start = min((p.arrival for p in self._processes.values()), default=None)
         if start is None:
             end = None
@@ -299,7 +320,50 @@ class ProcessManager:
             self._dispatches,
             self._preemptions,
             self._quantum_expirations,
+            self._thread_switches,
+            tuple(self._group_metrics(m) for m in per_process if m.pid == m.tgid),
         )
+
+    def _group_metrics(self, leader: ProcessMetrics) -> GroupMetrics:
+        members = [self._metrics_of(t) for t in self._group(leader.pid)]
+        finished = (
+            None
+            if any(m.finished_at is None for m in members)
+            else max(m.finished_at or 0 for m in members)
+        )
+        firsts = [m.response for m in members if m.response is not None]
+        return GroupMetrics(
+            leader.pid,
+            leader.name,
+            len(members),
+            leader.arrival,
+            finished,
+            None if finished is None else finished - leader.arrival,
+            sum(m.waiting for m in members),
+            min(firsts) if firsts else None,
+            sum(m.cpu_time for m in members),
+        )
+
+    def _metrics_of(self, p: Process) -> ProcessMetrics:
+        now = self.now
+        return ProcessMetrics(
+            p.pid,
+            p.name,
+            p.arrival,
+            p.finished_at,
+            None if p.finished_at is None else p.finished_at - p.arrival,
+            p.time_in(ProcessState.READY, now),
+            None if p.first_run is None else p.first_run - p.arrival,
+            p.time_in(ProcessState.RUNNING, now),
+            p.time_in(ProcessState.BLOCKED, now),
+            p.accesses,
+            p.faults,
+            p.tgid,
+        )
+
+    def _group(self, pid: int) -> list[Process]:
+        """As threads do processo ``pid``, a principal primeiro."""
+        return [p for p in self._processes.values() if p.tgid == pid]
 
     def check(self) -> None:
         """Invariantes do escalonador (§11.2). Falha com ``AssertionError``.
@@ -348,6 +412,10 @@ class ProcessManager:
             for interval in p.intervals_until(self.now):
                 assert interval.start == cursor and interval.end > interval.start
                 cursor = interval.end
+        for p in self._processes.values():
+            leader = self._processes.get(p.tgid)
+            assert leader is not None and leader.is_main_thread, f"T{p.pid} órfã"
+            assert p.priority == leader.priority and p.kind is leader.kind
         for info in self._mutexes.info():
             if info.owner is not None:
                 assert self._processes[info.owner].state is not ProcessState.DONE
@@ -432,6 +500,58 @@ class ProcessManager:
             burst=burst,
         )
         return self._info(process)
+
+    def create_thread(
+        self,
+        pid: int,
+        name: str,
+        burst: int,
+        *,
+        refs: Sequence[PageReference] = (),
+        syscalls: Sequence[Syscall] = (),
+        sync: Sequence[SyncOp] = (),
+    ) -> ProcessInfo:
+        """Cria uma thread no processo ``pid`` (como ``pthread_create``).
+
+        A thread herda prioridade, tipo e memória do processo e fica pronta
+        na chegada dele (ou agora, se ele já chegou). Recebe um TID novo, do
+        mesmo espaço de numeração dos PIDs.
+        """
+        leader = self._get(pid)
+        if not leader.is_main_thread:
+            raise InvalidArgument(
+                f"T{pid} é uma thread do processo {leader.tgid}: informe o PID "
+                "do processo"
+            )
+        if all(t.state is ProcessState.DONE for t in self._group(pid)):
+            raise InvalidArgument(f"o processo {pid} já terminou")
+        if not name or len(name) > MAX_NAME_LENGTH or not name.isprintable():
+            raise InvalidArgument(f"nome de thread inválido: {name!r}")
+        require_positive_int(burst, "burst")
+        if burst > MAX_BURST:
+            raise InvalidArgument(f"burst acima de {MAX_BURST} ms")
+        refs, syscalls = tuple(refs), tuple(sorted(syscalls, key=lambda s: s.at))
+        sync = tuple(sorted(sync, key=lambda op: op.at))
+        self._validate_profile(leader.kind, burst, leader.memory, refs, syscalls)
+        self._validate_sync(burst, syscalls, sync)
+        tid = self._free_pid()
+        thread = Process(
+            pid=tid,
+            name=name,
+            priority=leader.priority,
+            kind=leader.kind,
+            arrival=max(self.now, leader.arrival),
+            burst=burst,
+            created_at=self.now,
+            refs=refs,
+            syscalls=syscalls,
+            sync=sync,
+            tgid=pid,
+        )
+        self._next_pid = tid + 1
+        self._processes[tid] = thread
+        self._publish("thread_created", pid=pid, tid=tid, name=name, burst=burst)
+        return self._info(thread)
 
     def step(self) -> tuple[TraceEvent, ...]:
         """Executa um tick e devolve os eventos que ele produziu."""
@@ -538,12 +658,12 @@ class ProcessManager:
         paging = self._memory.paging
         ref = process.refs[process.cpu_used % len(process.refs)]
         result = paging.access(
-            process.pid, ref.page * paging.page_size, write=ref.write
+            process.tgid, ref.page * paging.page_size, write=ref.write
         )
         process.accesses += 1
         if result.fault:
             process.faults += 1
-        self._log(t, process.pid, describe_memory_access(result))
+        self._log(t, process.pid, describe_memory_access(result, _short(process)))
 
     def _after_cpu_tick(self, process: Process, now: int) -> bool:
         """Mutex ou syscall marcados para este ponto do burst."""
@@ -564,7 +684,7 @@ class ProcessManager:
                     now,
                     process.pid,
                     f"{_label(process)} libera o mutex {op.mutex}; a posse passa a "
-                    f"P{heir}, o primeiro da fila",
+                    f"{_short(self._processes[heir])}, o primeiro da fila",
                 )
                 self._unblock(self._processes[heir], now, f"recebeu o mutex {op.mutex}")
             self._publish("unlocked", pid=process.pid, mutex=op.mutex, heir=heir)
@@ -578,8 +698,8 @@ class ProcessManager:
         self._log(
             now,
             process.pid,
-            f"{_label(process)} tenta o mutex {op.mutex}, ocupado por P{owner}: "
-            "BLOQUEADO na fila do mutex",
+            f"{_label(process)} tenta o mutex {op.mutex}, ocupado por "
+            f"{self._who(owner)}: BLOQUEADO na fila do mutex",
         )
         self._publish("blocked", pid=process.pid, reason="mutex", mutex=op.mutex)
         return True
@@ -656,11 +776,24 @@ class ProcessManager:
         process.quantum_used = 0
         self._running = pid
         self._dispatches += 1
-        switched = self._last_dispatched is not None and self._last_dispatched != pid
+        previous = self._last_dispatched
+        switched = previous is not None and previous != pid
+        same_process = (
+            switched
+            and previous is not None
+            and self._processes[previous].tgid == process.tgid
+        )
         if switched:
             self._context_switches += 1
+        if same_process:
+            self._thread_switches += 1
         self._last_dispatched = pid
-        note = " (troca de contexto)" if switched else ""
+        if same_process:
+            note = " (troca de contexto entre threads do mesmo processo)"
+        elif switched:
+            note = " (troca de contexto)"
+        else:
+            note = ""
         self._log(t, pid, f"despacho de {_label(process)} (prioridade {level}){note}")
         self._publish("dispatched", pid=pid)
 
@@ -689,9 +822,12 @@ class ProcessManager:
             )
 
     def _on_finished(self, process: Process, now: int) -> None:
-        """Libera a memória do processo concluído."""
+        """Libera a memória quando a última thread do processo conclui."""
         if self._memory is None:
             return
+        if any(t.state is not ProcessState.DONE for t in self._group(process.tgid)):
+            return
+        process = self._processes[process.tgid]
         if process.segment is not None:
             self._memory.release(process.segment)
             self._log(now, process.pid, f"segmento {process.segment} liberado")
@@ -838,13 +974,16 @@ class ProcessManager:
                 f"bloqueados sem nada que os libere: {detail}"
             )
 
+    def _who(self, pid: int | None) -> str:
+        return "?" if pid is None else _short(self._processes[pid])
+
     def _waiting_for(self, process: Process) -> str:
         reason = process.block_reason or "?"
         if reason.startswith("mutex "):
             owner = self._mutexes.owner(reason.removeprefix("mutex "))
             if owner is not None:
-                return f"P{process.pid} espera o {reason}, com P{owner}"
-        return f"P{process.pid} ({reason})"
+                return f"{_short(process)} espera o {reason}, com {self._who(owner)}"
+        return f"{_short(process)} ({reason})"
 
     # --- auxiliares ---------------------------------------------------------------
 
@@ -890,6 +1029,8 @@ class ProcessManager:
             p.syscalls,
             p.segment,
             p.sync,
+            p.tgid,
+            tuple(t.pid for t in self._group(p.pid)) if p.is_main_thread else (),
         )
 
     def _log(self, time: int, pid: int | None, text: str) -> None:
@@ -899,10 +1040,10 @@ class ProcessManager:
         self._events.publish(EVENT_SOURCE, kind, **data)
 
 
-def describe_memory_access(result: AccessResult) -> str:
+def describe_memory_access(result: AccessResult, who: str | None = None) -> str:
     t = result.translation
     kind = "escrita" if result.write else "leitura"
-    head = f"P{t.pid} acessa a página {t.page} ({kind})"
+    head = f"{who or f'P{t.pid}'} acessa a página {t.page} ({kind})"
     if not result.fault:
         return f"{head}: acerto, moldura {t.frame}"
     details = [f"page fault → moldura {t.frame}"]
@@ -915,5 +1056,12 @@ def describe_memory_access(result: AccessResult) -> str:
     return f"{head}: " + "; ".join(details)
 
 
+def _short(process: Process) -> str:
+    """``P1`` para a thread principal; ``T5 de P1`` para as demais."""
+    if process.is_main_thread:
+        return f"P{process.pid}"
+    return f"T{process.pid} de P{process.tgid}"
+
+
 def _label(process: Process) -> str:
-    return f"P{process.pid} ({process.name})"
+    return f"{_short(process)} ({process.name})"

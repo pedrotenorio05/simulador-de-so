@@ -1,4 +1,4 @@
-# Etapa 5 — Processos, escalonamento e concorrência (§8.7)
+# Etapa 5 — Processos, threads, escalonamento e concorrência (§8.7)
 #
 # 1 tick = 1 ms lógico. Prioridade 1 é a mais alta; quantum de 2 ms.
 
@@ -28,6 +28,15 @@ proc_create sacador --burst 5 --arrival 1 --lock 1:conta --unlock 3:conta
 proc_create auditor --burst 4 --arrival 1 --lock 2:conta --unlock 3:conta
 proc_run
 proc_mutex
+
+# --- threads: um servidor com três threads que dividem a memória ----------
+# O TID vem da mesma numeração dos PIDs (modelo do Linux). As threads
+# disputam o mutex fila e acessam as mesmas páginas do processo.
+proc_create servidor --burst 4 --memory 8KiB --refs "0 1w" --lock 1:fila --unlock 3:fila
+proc_thread 9 worker --burst 4 --refs "1 0w" --lock 1:fila --unlock 2:fila
+proc_thread 9 logger --burst 2 --syscall 1:write:60
+proc_run
+proc_timeline
 
 # --- carga aleatória reproduzível (9): a mesma semente, a mesma linha do tempo
 proc_random 4 --seed 7

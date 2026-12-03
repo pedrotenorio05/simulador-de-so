@@ -112,7 +112,16 @@ class StateInterval:
 
 @dataclass(slots=True)
 class Process:
-    """Registro mutável de um processo, mantido pelo gerenciador."""
+    """Tarefa escalonável: uma thread, no modelo do Linux.
+
+    Cada thread tem o seu identificador (``pid``, que é o TID) e pertence a um
+    processo, identificado por ``tgid`` (*thread group id*). O PID do processo
+    é o TID da sua thread principal, então numa thread principal
+    ``pid == tgid``. As threads de um processo dividem o espaço de
+    endereçamento e a memória; cada uma tem estado, burst, referências de
+    página, syscalls e mutex próprios. Um processo de uma única thread é,
+    portanto, uma única tarefa, como antes.
+    """
 
     pid: int
     name: str
@@ -134,11 +143,18 @@ class Process:
     segment: str | None = None
     accesses: int = 0
     faults: int = 0
+    tgid: int = 0
     intervals: list[StateInterval] = field(default_factory=list)
     _since: int = 0
 
     def __post_init__(self) -> None:
         self._since = self.created_at
+        if self.tgid == 0:
+            self.tgid = self.pid
+
+    @property
+    def is_main_thread(self) -> bool:
+        return self.pid == self.tgid
 
     @property
     def remaining(self) -> int:

@@ -197,7 +197,11 @@ def test_process_scenario_covers_the_acceptance_items() -> None:
     # 9: carga aleatória com semente
     assert "4 processos gerados com a semente 7" in output
     # deadlock detectado e explicado
-    assert "P13 espera o mutex y, com P14, P14 espera o mutex x, com P13" in output
+    assert "P16 espera o mutex y, com P17, P17 espera o mutex x, com P16" in output
+    # threads: dividem a memória e disputam o mutex do processo
+    assert "a posse passa a T10 de P9, o primeiro da fila" in output
+    assert "troca de contexto entre threads do mesmo processo" in output
+    assert "threads: T10 é de P9, T11 é de P9" in output
     # 8: métricas
     metrics = section(output, "proc_metrics", 1)
     assert (
@@ -240,3 +244,27 @@ def test_random_workload_is_reproducible_through_the_cli() -> None:
     assert other[1] != outputs[0][1]
     code, text = run("!proc_random 51", "!proc_random 0")
     assert code == EXIT_OK and "no máximo 50 processos" in text
+
+
+def test_thread_commands() -> None:
+    code, text = run(
+        "proc_sched --quantum 1",
+        'proc_create srv --burst 2 --memory 8KiB --refs "0"',
+        'proc_thread 1 worker --burst 2 --refs "0 1w"',
+        "proc_list",
+        "proc_run",
+        "proc_metrics",
+        "!proc_thread 2 x --burst 1",
+        "!proc_thread 1 x --burst 1",
+    )
+    assert code == EXIT_OK, text
+    assert "thread criada: T2 (worker) no processo P1, burst 2 ms" in text
+    assert (
+        "    2  worker        normal      3  NOVO              0  0/2"
+        "  (thread T2 de P1)" in text
+    )
+    assert "T2 de P1 acessa a página 0 (leitura): acerto, moldura 4" in text
+    assert "trocas de contexto: 3 (3 entre threads do mesmo processo)" in text
+    assert "por processo (somando as threads):" in text
+    assert "T2 é uma thread do processo 1: informe o PID do processo" in text
+    assert "o processo 1 já terminou" in text
