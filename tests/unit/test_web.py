@@ -73,7 +73,9 @@ def test_site_build_packages_code_scenarios_and_page(tmp_path: Path) -> None:
         sys.path.remove(str(ROOT / "web"))
     site = tmp_path / "site"
     build.build(site)
-    assert (site / "index.html").read_text(encoding="utf-8").count("pyodide") > 1
+    page = (site / "index.html").read_text(encoding="utf-8")
+    assert page.count("pyodide") > 1
+    assert "__BUILD__" not in page  # versão do conteúdo no lugar do marcador
     listing = json.loads((site / "cenarios.json").read_text(encoding="utf-8"))
     assert {item["arquivo"] for item in listing} == {
         p.name for p in SCENARIOS.glob("*.txt")

@@ -121,6 +121,9 @@
 </main>
 <script src="https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.js"></script>
 <script>
+  // Trocado pelo web/build.py por um resumo do conteúdo: muda a cada publicação,
+  // então o navegador nunca usa um pacote antigo guardado em cache.
+  const BUILD = "__BUILD__";
   const QUICK = ["help", "tree -l", "fs_status -d", "disk_status", "user_list",
     "mem_status", "mem_stats", "proc_list", "proc_timeline", "proc_metrics", "sim_status"];
   const out = document.getElementById("out");
@@ -191,7 +194,7 @@
     write(`\n# rodando ${title} (${file}) num simulador novo…`, "info");
     await nextFrame();
     try {
-      const text = await (await fetch("cenarios/" + file)).text();
+      const text = await (await fetch(`cenarios/${file}?v=${BUILD}`)).text();
       writeOutput(session.run_script.callKwargs(text, { source: file }));
     } catch (error) {
       write("erro ao rodar o cenário: " + error, "err");
@@ -241,7 +244,7 @@
   async function loadScenarios() {
     const box = document.getElementById("scenarios");
     try {
-      const list = await (await fetch("cenarios.json")).json();
+      const list = await (await fetch(`cenarios.json?v=${BUILD}`)).json();
       box.textContent = "";
       for (const item of list) {
         const button = document.createElement("button");
@@ -266,7 +269,7 @@
       setStatus("Instalando a biblioteca cryptography (AES-GCM)…");
       await pyodide.loadPackage("cryptography");
       setStatus("Carregando o simulador…");
-      const zip = await (await fetch("simulador_so.zip")).arrayBuffer();
+      const zip = await (await fetch(`simulador_so.zip?v=${BUILD}`)).arrayBuffer();
       pyodide.unpackArchive(zip, "zip", { extractDir: "/home/pyodide/app" });
       pyodide.runPython(`
 import sys

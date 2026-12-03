@@ -16,6 +16,7 @@ O GitHub Actions roda este script e publica a pasta no GitHub Pages
 (``.github/workflows/site.yml``).
 """
 
+import hashlib
 import json
 import shutil
 import sys
@@ -32,7 +33,6 @@ def build(target: Path) -> list[Path]:
     if target.exists():
         shutil.rmtree(target)
     (target / "cenarios").mkdir(parents=True)
-    shutil.copy(ROOT / "web" / "index.html", target / "index.html")
     shutil.copy(ROOT / "docs" / "arquitetura.png", target / "arquitetura.png")
     (target / ".nojekyll").write_text("")
     with zipfile.ZipFile(target / "simulador_so.zip", "w", zipfile.ZIP_DEFLATED) as z:
@@ -46,6 +46,15 @@ def build(target: Path) -> list[Path]:
     (target / "cenarios.json").write_text(
         json.dumps(scenarios, ensure_ascii=False, indent=1), encoding="utf-8"
     )
+    # Versão do conteúdo: entra no endereço dos arquivos que a página busca,
+    # para o navegador não reaproveitar um pacote antigo do cache.
+    digest = hashlib.sha256()
+    for path in sorted(p for p in target.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(target).as_posix().encode())
+        digest.update(path.read_bytes())
+    page = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    page = page.replace("__BUILD__", digest.hexdigest()[:12])
+    (target / "index.html").write_text(page, encoding="utf-8")
     return sorted(p for p in target.rglob("*") if p.is_file())
 
 
