@@ -414,9 +414,12 @@ class RaidArray:
                 copies = {self._members[d].units[row] for d in active}
                 if len(copies) > 1:
                     problems.append(f"faixa {row}: cópias diferentes entre os espelhos")
-            elif self._level is RaidLevel.RAID5 and len(active) == self.disks:
-                if any(xor(*(self._members[d].units[row] for d in active))):
-                    problems.append(f"faixa {row}: paridade não confere")
+            elif (
+                self._level is RaidLevel.RAID5
+                and len(active) == self.disks
+                and any(xor(*(self._members[d].units[row] for d in active)))
+            ):
+                problems.append(f"faixa {row}: paridade não confere")
         return problems
 
     # --- auxiliares ---------------------------------------------------------------

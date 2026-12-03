@@ -12,7 +12,7 @@ authors = [{ name = "Pedro Henrique Tenório Costa" }]
 dependencies = ["cryptography>=41"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = ["pytest>=8", "ruff==0.16.9", "mypy==2.3.1"]  # versões fixas: o CI usa as mesmas
 
 [project.scripts]
 simulador-so = "simulador_so.__main__:main"
